@@ -1,6 +1,8 @@
 mod config;
+mod db;
 mod mcp_server;
 mod meta_client;
+mod web;
 
 use std::sync::Arc;
 
@@ -18,37 +20,67 @@ use rmcp::transport::streamable_http_server::{
 use serde_json::json;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-use crate::{config::AppConfig, mcp_server::MetaPageMcpServer, meta_client::MetaGraphClient};
+use crate::{
+    config::AppConfig,
+    db::Database,
+    mcp_server::{AuthenticatedIdentity, MetaPageMcpServer},
+    meta_client::MetaGraphClient,
+    web::{web_router, WebState},
+};
 
 #[derive(Clone)]
-struct AuthState {
-    expected_token: Option<String>,
+struct McpAuthState {
+    db: Database,
+    fallback_mcp_token: Option<String>,
+    has_fallback_meta: bool,
 }
 
-async fn bearer_auth_middleware(
-    State(state): State<Arc<AuthState>>,
-    req: Request,
+async fn mcp_bearer_auth_middleware(
+    State(state): State<Arc<McpAuthState>>,
+    mut req: Request,
     next: Next,
 ) -> Response {
-    if let Some(expected) = &state.expected_token {
-        let authorized = req
-            .headers()
-            .get(AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .map(|token| token == expected)
-            .unwrap_or(false);
+    let token = req
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
 
-        if !authorized {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({ "error": "Unauthorized: invalid or missing Bearer token" })),
-            )
-                .into_response();
+    let Some(token) = token else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized: missing Bearer MCP token" })),
+        )
+            .into_response();
+    };
+
+    // 1. Check per-user MCP token in SQLite
+    if let Ok(Some(user)) = state.db.get_user_by_mcp_token(token) {
+        req.extensions_mut().insert(AuthenticatedIdentity::User {
+            user_id: user.id,
+            username: user.username,
+        });
+        return next.run(req).await;
+    }
+
+    // 2. Optional legacy single-tenant fallback from .env
+    if state.has_fallback_meta {
+        if let Some(expected) = &state.fallback_mcp_token {
+            if token == expected {
+                req.extensions_mut()
+                    .insert(AuthenticatedIdentity::FallbackEnv);
+                return next.run(req).await;
+            }
         }
     }
 
-    next.run(req).await
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({ "error": "Unauthorized: invalid MCP Bearer token" })),
+    )
+        .into_response()
 }
 
 async fn health_handler() -> impl IntoResponse {
@@ -70,8 +102,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         e
     })?;
 
-    let meta_client = MetaGraphClient::new(cfg.meta_access_token, cfg.graph_api_version.clone());
-    let mcp_server = MetaPageMcpServer::new(meta_client, cfg.default_page_id.clone());
+    let db = Database::open(&cfg.database_path).map_err(|e| {
+        tracing::error!("Database initialization error: {e}");
+        e
+    })?;
+
+    let meta_client = MetaGraphClient::new(cfg.graph_api_version.clone());
+    let mcp_server = MetaPageMcpServer::new(
+        meta_client.clone(),
+        db.clone(),
+        cfg.fallback_meta_access_token.clone(),
+        cfg.fallback_page_id.clone(),
+    );
 
     let http_config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
@@ -83,28 +125,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         http_config,
     );
 
-    let auth_state = Arc::new(AuthState {
-        expected_token: cfg.mcp_auth_token.clone(),
+    let auth_state = Arc::new(McpAuthState {
+        db: db.clone(),
+        fallback_mcp_token: cfg.fallback_mcp_auth_token.clone(),
+        has_fallback_meta: cfg.fallback_meta_access_token.is_some(),
     });
-
-    if cfg.mcp_auth_token.is_some() {
-        tracing::info!("Bearer authentication enabled for /mcp endpoint");
-    } else {
-        tracing::warn!("MCP_AUTH_TOKEN is not set; /mcp endpoint is unauthenticated");
-    }
 
     let mcp_router = Router::new()
         .nest_service("/mcp", mcp_service)
-        .layer(middleware::from_fn_with_state(auth_state, bearer_auth_middleware));
+        .layer(middleware::from_fn_with_state(
+            auth_state,
+            mcp_bearer_auth_middleware,
+        ));
+
+    let web_state = WebState {
+        db,
+        meta_client,
+        config: cfg.clone(),
+    };
 
     let app = Router::new()
         .route("/health", get(health_handler))
+        .merge(web_router(web_state))
         .merge(mcp_router);
 
     let bind_addr = format!("0.0.0.0:{}", cfg.port);
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
     tracing::info!(
-        "meta-page-mcp listening on http://{bind_addr}/mcp (Graph API {})",
+        "meta-page-mcp listening on http://{bind_addr} (Web UI: /, MCP: /mcp, Graph API {})",
         cfg.graph_api_version
     );
 

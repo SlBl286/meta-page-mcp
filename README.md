@@ -1,11 +1,27 @@
-# Meta Page MCP Server (Rust + Streamable HTTP for Hermes Agent & Portainer)
+# Meta Page MCP Server (Multi-User + Web UI + Rust + Portainer)
 
-MCP (Model Context Protocol) server viết bằng **Rust** (`rmcp` + `axum` + `reqwest`), cung cấp các tools tương tác với **Meta Page Graph API** qua giao thức **Streamable HTTP** (`POST/GET /mcp`), sẵn sàng deploy lên **Portainer** và kết nối với **Hermes Agent**.
+MCP (Model Context Protocol) server viết bằng **Rust** (`rmcp` + `axum` + `reqwest` + `rusqlite`), hỗ trợ **nhiều người dùng** tự đăng ký/đăng nhập qua **Web UI**, liên kết **Facebook Page** của riêng họ và lấy **MCP Bearer Token** riêng để kết nối với **Hermes Agent**.
+
+## Kiến trúc Multi-user
+
+1. **Web UI (`GET /`)**:
+   - Người dùng tự tạo tài khoản / đăng nhập (mật khẩu băm bằng `Argon2`).
+   - Mỗi người dùng được cấp một **MCP API Key** riêng (`mcp_...`), có nút tạo lại key và đoạn YAML cấu hình `~/.hermes/config.yaml` sẵn sàng sao chép.
+   - Hỗ trợ **3 cách liên kết Facebook Page**:
+     1. **Facebook OAuth** (`GET /auth/meta/login`, tự bật khi cấu hình `META_APP_ID` & `META_APP_SECRET`).
+     2. **Nhập User Access Token** (hệ thống tự gọi `/me/accounts` để quét và lưu toàn bộ Page bạn quản lý).
+     3. **Nhập thủ công `Page ID` & `Page Access Token`**.
+   - Dữ liệu được lưu bền vững trong **SQLite** (`/app/data/meta_mcp.db`, mount volume trong Docker/Portainer).
+
+2. **MCP Endpoint (`POST/GET /mcp`)**:
+   - Xác thực qua header `Authorization: Bearer <MCP_API_KEY>`.
+   - Tự động ánh xạ request tới đúng `user_id` và sử dụng **Page Access Token riêng của người dùng đó** khi gọi Meta Graph API.
 
 ## Các MCP Tools được hỗ trợ
 
 | Tool | Mô tả |
 | :--- | :--- |
+| `list_my_pages` | Liệt kê các Facebook Page mà tài khoản của bạn đã liên kết trên Web UI |
 | `get_page_info` | Lấy thông tin cơ bản của Facebook Page (tên, mô tả, lượt thích, followers, link) |
 | `list_page_posts` | Lấy danh sách bài viết gần đây kèm thống kê likes, comments, shares |
 | `create_page_post` | Đăng bài viết mới, tạo bản nháp (`published: false`), hoặc hẹn giờ đăng (`scheduled_publish_time`) |
@@ -17,41 +33,26 @@ MCP (Model Context Protocol) server viết bằng **Rust** (`rmcp` + `axum` + `r
 | `update_page_picture` | Đổi ảnh đại diện (avatar) của Page từ URL ảnh công khai |
 | `update_page_cover` | Đổi ảnh bìa (cover) của Page từ URL ảnh công khai (upload + gắn cover) |
 
-## 1. Chuẩn bị Meta Page Access Token
+## Deploy lên Portainer
 
-1. Tạo App tại [Meta for Developers](https://developers.facebook.com/).
-2. Cấp các quyền cần thiết cho Page:
-   - `pages_show_list`
-   - `pages_read_engagement`
-   - `pages_manage_posts`
-   - `pages_manage_engagement`
-   - `pages_manage_metadata` *(cần để sửa thông tin Page, ảnh đại diện, ảnh bìa)*
-3. Lấy **Page Access Token** (nên dùng System User Token trong Business Portfolio hoặc đổi từ Long-lived User Token qua `/me/accounts` để token không bị hết hạn sau 1–2 giờ).
+1. Push repo lên Git hoặc copy thư mục lên server.
+2. Trong **Portainer** -> **Stacks** -> **Add stack**, sử dụng [docker-compose.yml](docker-compose.yml).
+3. Nếu muốn bật nút **Đăng nhập Facebook (OAuth)** cho người dùng:
+   - Điền `PUBLIC_BASE_URL` (vd: `https://mcp.yourdomain.com`), `META_APP_ID`, `META_APP_SECRET`.
+   - Thêm `<PUBLIC_BASE_URL>/auth/meta/callback` vào **Valid OAuth Redirect URIs** trong Meta App Dashboard.
+   - *(Nếu không cấu hình OAuth, người dùng vẫn liên kết Page bình thường bằng User Access Token hoặc Page Access Token trong Web UI).*
+4. Deploy stack và truy cập `http://<server-ip>:8080/` để mở Web UI.
 
-## 2. Deploy lên Portainer
+## Kết nối với Hermes Agent
 
-1. Push repo này lên Git (GitHub/GitLab) hoặc copy thư mục lên server.
-2. Trong **Portainer** -> **Stacks** -> **Add stack**:
-   - Chọn **Repository** (trỏ tới repo) hoặc **Web editor** (dán nội dung `docker-compose.yml`).
-   - Thêm các biến môi trường trong phần **Environment variables**:
-     - `META_ACCESS_TOKEN`: Page Access Token của bạn *(bắt buộc)*
-     - `META_PAGE_ID`: ID mặc định của Page *(tùy chọn)*
-     - `META_GRAPH_API_VERSION`: `v21.0`
-     - `MCP_AUTH_TOKEN`: Chuỗi bí mật Bearer token để bảo vệ endpoint `/mcp` *(khuyến nghị)*
-3. Deploy stack. Kiểm tra healthcheck tại `http://<server-ip>:8080/health`.
-
-> **Lưu ý bảo mật:** Nếu mở port ra Internet, hãy đặt reverse proxy (Nginx Proxy Manager / Traefik / Caddy) với HTTPS trước `http://<server-ip>:8080` và luôn cấu hình `MCP_AUTH_TOKEN`.
-
-## 3. Kết nối với Hermes Agent
-
-Thêm cấu hình sau vào `~/.hermes/config.yaml`:
+Sau khi đăng nhập Web UI, sao chép đoạn YAML hiển thị sẵn trên giao diện và dán vào `~/.hermes/config.yaml`:
 
 ```yaml
 mcp_servers:
   meta_page:
-    url: "https://your-mcp-domain.example.com/mcp" # hoặc http://<portainer-host>:8080/mcp
+    url: "https://mcp.yourdomain.com/mcp"
     headers:
-      Authorization: "Bearer change_me_to_a_strong_secret" # khớp với MCP_AUTH_TOKEN
+      Authorization: "Bearer mcp_xxxxxxxxxxxxxxxx"
     timeout: 60
 ```
 

@@ -39,15 +39,31 @@ fn default_error_type() -> String {
     "Unknown".to_string()
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ManagedPage {
+    pub id: String,
+    pub name: String,
+    pub access_token: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AccountsResponse {
+    data: Vec<ManagedPage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OAuthTokenResponse {
+    access_token: String,
+}
+
 #[derive(Clone)]
 pub struct MetaGraphClient {
     http: Client,
-    access_token: String,
     base_url: String,
 }
 
 impl MetaGraphClient {
-    pub fn new(access_token: String, graph_api_version: String) -> Self {
+    pub fn new(graph_api_version: String) -> Self {
         let http = Client::builder()
             .timeout(Duration::from_secs(30))
             .build()
@@ -56,11 +72,7 @@ impl MetaGraphClient {
         let version = graph_api_version.trim_start_matches('/');
         let base_url = format!("https://graph.facebook.com/{version}");
 
-        Self {
-            http,
-            access_token,
-            base_url,
-        }
+        Self { http, base_url }
     }
 
     fn endpoint(&self, path: &str) -> String {
@@ -73,7 +85,8 @@ impl MetaGraphClient {
         let body = resp.text().await?;
 
         if status.is_success() {
-            let parsed: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({ "raw": body }));
+            let parsed: Value =
+                serde_json::from_str(&body).unwrap_or_else(|_| json!({ "raw": body }));
             return Ok(parsed);
         }
 
@@ -91,16 +104,94 @@ impl MetaGraphClient {
         })
     }
 
+    /// Exchange OAuth authorization code for a long-lived User Access Token.
+    pub async fn exchange_oauth_code(
+        &self,
+        app_id: &str,
+        app_secret: &str,
+        redirect_uri: &str,
+        code: &str,
+    ) -> Result<String, MetaApiError> {
+        let url = self.endpoint("oauth/access_token");
+        let resp = self
+            .http
+            .get(&url)
+            .query(&[
+                ("client_id", app_id),
+                ("client_secret", app_secret),
+                ("redirect_uri", redirect_uri),
+                ("code", code),
+            ])
+            .send()
+            .await?;
+
+        let short_val = self.parse_response(resp).await?;
+        let short_token: OAuthTokenResponse =
+            serde_json::from_value(short_val.clone()).map_err(|_| MetaApiError::Unexpected {
+                status: 200,
+                body: format!("Missing access_token in OAuth response: {short_val}"),
+            })?;
+
+        // Upgrade short-lived user token to long-lived (~60 days) so derived Page tokens don't expire
+        let long_resp = self
+            .http
+            .get(&url)
+            .query(&[
+                ("grant_type", "fb_exchange_token"),
+                ("client_id", app_id),
+                ("client_secret", app_secret),
+                ("fb_exchange_token", &short_token.access_token),
+            ])
+            .send()
+            .await?;
+
+        if let Ok(long_val) = self.parse_response(long_resp).await {
+            if let Ok(long_token) = serde_json::from_value::<OAuthTokenResponse>(long_val) {
+                return Ok(long_token.access_token);
+            }
+        }
+
+        Ok(short_token.access_token)
+    }
+
+    /// Fetch all Facebook Pages managed by a User Access Token via /me/accounts.
+    pub async fn fetch_managed_pages(
+        &self,
+        user_access_token: &str,
+    ) -> Result<Vec<ManagedPage>, MetaApiError> {
+        let url = self.endpoint("me/accounts");
+        let resp = self
+            .http
+            .get(&url)
+            .bearer_auth(user_access_token)
+            .query(&[("fields", "id,name,access_token"), ("limit", "100")])
+            .send()
+            .await?;
+
+        let val = self.parse_response(resp).await?;
+        let parsed: AccountsResponse =
+            serde_json::from_value(val.clone()).map_err(|_| MetaApiError::Unexpected {
+                status: 200,
+                body: format!("Unexpected /me/accounts payload: {val}"),
+            })?;
+
+        Ok(parsed.data)
+    }
+
     /// Fetch basic metadata and follower counts for a Facebook Page.
-    pub async fn get_page_info(&self, page_id: &str) -> Result<Value, MetaApiError> {
+    pub async fn get_page_info(
+        &self,
+        access_token: &str,
+        page_id: &str,
+    ) -> Result<Value, MetaApiError> {
         let url = self.endpoint(page_id);
         let resp = self
             .http
             .get(&url)
-            .bearer_auth(&self.access_token)
+            .bearer_auth(access_token)
             .query(&[(
                 "fields",
-                "id,name,about,category,fan_count,followers_count,link,website",
+                "id,name,about,category,fan_count,followers_count,link,website,phone",
             )])
             .send()
             .await?;
@@ -109,13 +200,18 @@ impl MetaGraphClient {
     }
 
     /// List recent posts on the Page feed.
-    pub async fn list_posts(&self, page_id: &str, limit: u32) -> Result<Value, MetaApiError> {
+    pub async fn list_posts(
+        &self,
+        access_token: &str,
+        page_id: &str,
+        limit: u32,
+    ) -> Result<Value, MetaApiError> {
         let url = self.endpoint(&format!("{page_id}/posts"));
         let limit_str = limit.clamp(1, 100).to_string();
         let resp = self
             .http
             .get(&url)
-            .bearer_auth(&self.access_token)
+            .bearer_auth(access_token)
             .query(&[
                 (
                     "fields",
@@ -132,6 +228,7 @@ impl MetaGraphClient {
     /// Publish or schedule a post on the Page feed.
     pub async fn create_post(
         &self,
+        access_token: &str,
         page_id: &str,
         message: &str,
         link: Option<&str>,
@@ -156,7 +253,7 @@ impl MetaGraphClient {
         let resp = self
             .http
             .post(&url)
-            .bearer_auth(&self.access_token)
+            .bearer_auth(access_token)
             .json(&Value::Object(payload))
             .send()
             .await?;
@@ -165,13 +262,18 @@ impl MetaGraphClient {
     }
 
     /// List comments on a post or comment object.
-    pub async fn list_comments(&self, object_id: &str, limit: u32) -> Result<Value, MetaApiError> {
+    pub async fn list_comments(
+        &self,
+        access_token: &str,
+        object_id: &str,
+        limit: u32,
+    ) -> Result<Value, MetaApiError> {
         let url = self.endpoint(&format!("{object_id}/comments"));
         let limit_str = limit.clamp(1, 100).to_string();
         let resp = self
             .http
             .get(&url)
-            .bearer_auth(&self.access_token)
+            .bearer_auth(access_token)
             .query(&[
                 (
                     "fields",
@@ -186,12 +288,17 @@ impl MetaGraphClient {
     }
 
     /// Reply to a specific comment (or post) with a text message.
-    pub async fn reply_comment(&self, object_id: &str, message: &str) -> Result<Value, MetaApiError> {
+    pub async fn reply_comment(
+        &self,
+        access_token: &str,
+        object_id: &str,
+        message: &str,
+    ) -> Result<Value, MetaApiError> {
         let url = self.endpoint(&format!("{object_id}/comments"));
         let resp = self
             .http
             .post(&url)
-            .bearer_auth(&self.access_token)
+            .bearer_auth(access_token)
             .json(&json!({ "message": message }))
             .send()
             .await?;
@@ -200,21 +307,26 @@ impl MetaGraphClient {
     }
 
     /// Delete a post or comment by its Graph API object ID.
-    pub async fn delete_object(&self, object_id: &str) -> Result<Value, MetaApiError> {
+    pub async fn delete_object(
+        &self,
+        access_token: &str,
+        object_id: &str,
+    ) -> Result<Value, MetaApiError> {
         let url = self.endpoint(object_id);
         let resp = self
             .http
             .delete(&url)
-            .bearer_auth(&self.access_token)
+            .bearer_auth(access_token)
             .send()
             .await?;
 
         self.parse_response(resp).await
     }
 
-    /// Fetch Page Insights metrics (e.g. page_impressions, page_post_engagements, page_views_total).
+    /// Fetch Page Insights metrics.
     pub async fn get_page_insights(
         &self,
+        access_token: &str,
         page_id: &str,
         metrics: &str,
         period: &str,
@@ -223,7 +335,7 @@ impl MetaGraphClient {
         let resp = self
             .http
             .get(&url)
-            .bearer_auth(&self.access_token)
+            .bearer_auth(access_token)
             .query(&[("metric", metrics), ("period", period)])
             .send()
             .await?;
@@ -232,9 +344,9 @@ impl MetaGraphClient {
     }
 
     /// Update Page metadata fields (about, description, website, phone).
-    /// Passing an empty string clears that field on Meta.
     pub async fn update_page_info(
         &self,
+        access_token: &str,
         page_id: &str,
         about: Option<&str>,
         description: Option<&str>,
@@ -260,7 +372,7 @@ impl MetaGraphClient {
         let resp = self
             .http
             .post(&url)
-            .bearer_auth(&self.access_token)
+            .bearer_auth(access_token)
             .json(&Value::Object(payload))
             .send()
             .await?;
@@ -271,6 +383,7 @@ impl MetaGraphClient {
     /// Update the Page profile picture from a publicly accessible image URL.
     pub async fn update_page_picture(
         &self,
+        access_token: &str,
         page_id: &str,
         picture_url: &str,
     ) -> Result<Value, MetaApiError> {
@@ -278,7 +391,7 @@ impl MetaGraphClient {
         let resp = self
             .http
             .post(&url)
-            .bearer_auth(&self.access_token)
+            .bearer_auth(access_token)
             .json(&json!({ "picture": picture_url }))
             .send()
             .await?;
@@ -289,6 +402,7 @@ impl MetaGraphClient {
     /// Update the Page cover photo in two steps: upload to /{page_id}/photos, then assign cover on /{page_id}.
     pub async fn update_page_cover(
         &self,
+        access_token: &str,
         page_id: &str,
         cover_url: &str,
         offset_y: Option<u32>,
@@ -298,7 +412,7 @@ impl MetaGraphClient {
         let upload_resp = self
             .http
             .post(&photos_url)
-            .bearer_auth(&self.access_token)
+            .bearer_auth(access_token)
             .json(&json!({
                 "url": cover_url,
                 "published": published.unwrap_or(false),
@@ -326,7 +440,7 @@ impl MetaGraphClient {
         let cover_resp = self
             .http
             .post(&page_url)
-            .bearer_auth(&self.access_token)
+            .bearer_auth(access_token)
             .json(&Value::Object(cover_payload))
             .send()
             .await?;

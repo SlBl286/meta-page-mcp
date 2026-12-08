@@ -7,10 +7,17 @@ services:
     restart: unless-stopped
     ports:
       - "8080:8080"
+    volumes:
+      - meta_mcp_data:/app/data
     environment:
-      - META_ACCESS_TOKEN=${META_ACCESS_TOKEN}
-      - META_PAGE_ID=${META_PAGE_ID:-}
+      - DATABASE_PATH=/app/data/meta_mcp.db
       - META_GRAPH_API_VERSION=${META_GRAPH_API_VERSION:-v21.0}
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}
+      - META_APP_ID=${META_APP_ID:-}
+      - META_APP_SECRET=${META_APP_SECRET:-}
+      # Tùy chọn: dùng cho chế độ single-user cũ nếu cần
+      - META_ACCESS_TOKEN=${META_ACCESS_TOKEN:-}
+      - META_PAGE_ID=${META_PAGE_ID:-}
       - MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN:-}
       - PORT=8080
       - RUST_LOG=info,meta_page_mcp=debug
@@ -20,3 +27,6 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+volumes:
+  meta_mcp_data:

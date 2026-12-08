@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Meta Page MCP — Quản lý liên kết tài khoản</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --primary: #3b82f6;
+      --primary-hover: #2563eb;
+      --fb: #1877f2;
+      --danger: #ef4444;
+      --success: #22c55e;
+      --code-bg: #0b1120;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .container {
+      max-width: 880px;
+      margin: 0 auto;
+      padding: 32px 16px 64px;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 24px;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    h1 { font-size: 1.4rem; margin: 0; }
+    h2 { font-size: 1.1rem; margin: 0 0 12px; }
+    .subtitle { color: var(--muted); font-size: 0.9rem; margin: 4px 0 0; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+      margin-bottom: 20px;
+    }
+    .tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+      flex-wrap: wrap;
+    }
+    .tab-btn {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 6px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 0.9rem;
+    }
+    .tab-btn.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+    label {
+      display: block;
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-bottom: 6px;
+      margin-top: 12px;
+    }
+    input, textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--code-bg);
+      color: var(--text);
+      font-size: 0.95rem;
+    }
+    input:focus, textarea:focus {
+      outline: 2px solid var(--primary);
+      border-color: transparent;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 9px 16px;
+      border-radius: 8px;
+      border: none;
+      cursor: pointer;
+      font-size: 0.9rem;
+      font-weight: 500;
+      text-decoration: none;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-fb { background: var(--fb); color: #fff; }
+    .btn-secondary { background: #334155; color: var(--text); }
+    .btn-danger { background: rgba(239, 68, 68, 0.15); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.35); }
+    .btn-sm { padding: 5px 10px; font-size: 0.8rem; }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .mt-12 { margin-top: 12px; }
+    .mt-16 { margin-top: 16px; }
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      overflow-x: auto;
+      font-size: 0.85rem;
+      margin: 10px 0;
+    }
+    .alert {
+      padding: 10px 14px;
+      border-radius: 8px;
+      margin-bottom: 16px;
+      font-size: 0.9rem;
+      display: none;
+    }
+    .alert.error { display: block; background: rgba(239,68,68,0.15); border: 1px solid rgba(239,68,68,0.4); color: #fecaca; }
+    .alert.success { display: block; background: rgba(34,197,94,0.15); border: 1px solid rgba(34,197,94,0.4); color: #bbf7d0; }
+    .page-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 10px;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      background: rgba(34, 197, 94, 0.2);
+      color: #86efac;
+      margin-left: 8px;
+    }
+    .hidden { display: none !important; }
+    .muted { color: var(--muted); font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Meta Page MCP Portal</h1>
+        <p class="subtitle">Liên kết Facebook Page của riêng bạn để dùng với Hermes Agent</p>
+      </div>
+      <div id="user-bar" class="row hidden">
+        <span class="muted">Xin chào, <strong id="header-username" style="color:var(--text)"></strong></span>
+        <button class="btn btn-secondary btn-sm" onclick="logout()">Đăng xuất</button>
+      </div>
+    </header>
+
+    <div id="alert-box" class="alert"></div>
+
+    <!-- AUTH VIEW -->
+    <div id="auth-view" class="card hidden" style="max-width: 440px; margin: 40px auto;">
+      <div class="tabs">
+        <button class="tab-btn active" id="tab-login" onclick="switchAuthTab('login')">Đăng nhập</button>
+        <button class="tab-btn" id="tab-register" onclick="switchAuthTab('register')">Đăng ký</button>
+      </div>
+      <form id="auth-form" onsubmit="submitAuth(event)">
+        <label for="auth-username">Tên đăng nhập</label>
+        <input id="auth-username" type="text" required minlength="3" placeholder="vd: nam_nguyen" />
+        <label for="auth-password">Mật khẩu</label>
+        <input id="auth-password" type="password" required minlength="6" placeholder="Ít nhất 6 ký tự" />
+        <div class="mt-16">
+          <button type="submit" class="btn btn-primary" style="width:100%; justify-content:center;" id="auth-submit-btn">Đăng nhập</button>
+        </div>
+      </form>
+    </div>
+
+    <!-- DASHBOARD VIEW -->
+    <div id="dashboard-view" class="hidden">
+      <!-- 1. Hermes Config -->
+      <div class="card">
+        <h2>1. Kết nối Hermes Agent</h2>
+        <p class="muted">Mỗi người dùng có một MCP Token riêng. Dán cấu hình dưới đây vào <code>~/.hermes/config.yaml</code>:</p>
+
+        <label>MCP API Key của bạn</label>
+        <div class="row">
+          <input id="mcp-token-input" type="password" readonly style="flex:1; min-width:220px;" />
+          <button class="btn btn-secondary btn-sm" onclick="toggleTokenVisibility()">Hiện/Ẩn</button>
+          <button class="btn btn-secondary btn-sm" onclick="copyText(document.getElementById('mcp-token-input').value, 'Đã sao chép MCP Token!')">Sao chép</button>
+          <button class="btn btn-danger btn-sm" onclick="rotateToken()">Tạo lại Key</button>
+        </div>
+
+        <label class="mt-12">Cấu hình <code>~/.hermes/config.yaml</code></label>
+        <pre id="hermes-yaml"></pre>
+        <button class="btn btn-primary btn-sm" onclick="copyText(document.getElementById('hermes-yaml').textContent, 'Đã sao chép cấu hình Hermes!')">Sao chép YAML</button>
+      </div>
+
+      <!-- 2. Linked Pages -->
+      <div class="card">
+        <h2>2. Facebook Pages đã liên kết</h2>
+        <div id="pages-list">
+          <p class="muted">Đang tải...</p>
+        </div>
+      </div>
+
+      <!-- 3. Add / Link Page -->
+      <div class="card">
+        <h2>3. Liên kết thêm Facebook Page</h2>
+        <div id="oauth-section" class="hidden" style="margin-bottom: 16px;">
+          <a href="/auth/meta/login" class="btn btn-fb">Kết nối nhanh bằng Facebook (OAuth)</a>
+          <p class="muted mt-12">Hoặc nhập token thủ công bên dưới:</p>
+        </div>
+
+        <div class="tabs">
+          <button class="tab-btn active" id="tab-import" onclick="switchLinkTab('import')">Nhập User Access Token</button>
+          <button class="tab-btn" id="tab-manual" onclick="switchLinkTab('manual')">Nhập Page ID &amp; Page Token</button>
+        </div>
+
+        <!-- Tab Import via User Token -->
+        <form id="form-import" onsubmit="importViaUserToken(event)">
+          <label for="user-access-token">Meta User Access Token (sẽ tự động lấy danh sách Page bạn quản lý qua <code>/me/accounts</code>)</label>
+          <textarea id="user-access-token" rows="3" required placeholder="EAABsbCS1iHgBA..."></textarea>
+          <div class="mt-12">
+            <button type="submit" class="btn btn-primary">Quét &amp; Liên kết các Page</button>
+          </div>
+        </form>
+
+        <!-- Tab Manual Page Token -->
+        <form id="form-manual" class="hidden" onsubmit="addManualPage(event)">
+          <label for="manual-page-id">Facebook Page ID</label>
+          <input id="manual-page-id" type="text" required placeholder="vd: 123456789012345" />
+          <label for="manual-page-token">Page Access Token</label>
+          <textarea id="manual-page-token" rows="3" required placeholder="EAAG..."></textarea>
+          <label for="manual-page-name">Tên gợi nhớ (tùy chọn, tự lấy từ Meta nếu để trống)</label>
+          <input id="manual-page-name" type="text" placeholder="vd: Shop Thời Trang ABC" />
+          <div class="mt-12">
+            <button type="submit" class="btn btn-primary">Lưu Page</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let authMode = 'login';
+    let currentUser = null;
+
+    function showAlert(msg, type = 'success') {
+      const box = document.getElementById('alert-box');
+      box.textContent = msg;
+      box.className = 'alert ' + type;
+      setTimeout(() => { box.className = 'alert'; }, 6000);
+    }
+
+    function switchAuthTab(mode) {
+      authMode = mode;
+      document.getElementById('tab-login').classList.toggle('active', mode === 'login');
+      document.getElementById('tab-register').classList.toggle('active', mode === 'register');
+      document.getElementById('auth-submit-btn').textContent = mode === 'login' ? 'Đăng nhập' : 'Tạo tài khoản';
+    }
+
+    function switchLinkTab(tab) {
+      document.getElementById('tab-import').classList.toggle('active', tab === 'import');
+      document.getElementById('tab-manual').classList.toggle('active', tab === 'manual');
+      document.getElementById('form-import').classList.toggle('hidden', tab !== 'import');
+      document.getElementById('form-manual').classList.toggle('hidden', tab !== 'manual');
+    }
+
+    async function api(path, options = {}) {
+      const res = await fetch(path, {
+        headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+        ...options,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      return data;
+    }
+
+    async function loadMe() {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('oauth') === 'ok') {
+        showAlert('Đã liên kết Facebook Page qua OAuth thành công!', 'success');
+        history.replaceState({}, '', '/');
+      } else if (params.get('oauth_error')) {
+        showAlert('Lỗi OAuth: ' + params.get('oauth_error'), 'error');
+        history.replaceState({}, '', '/');
+      }
+
+      try {
+        const data = await api('/api/me');
+        currentUser = data;
+        document.getElementById('auth-view').classList.add('hidden');
+        document.getElementById('dashboard-view').classList.remove('hidden');
+        document.getElementById('user-bar').classList.remove('hidden');
+        document.getElementById('header-username').textContent = data.username;
+        document.getElementById('oauth-section').classList.toggle('hidden', !data.oauth_enabled);
+        renderToken(data.mcp_token);
+        renderPages(data.pages || []);
+      } catch {
+        document.getElementById('auth-view').classList.remove('hidden');
+        document.getElementById('dashboard-view').classList.add('hidden');
+        document.getElementById('user-bar').classList.add('hidden');
+      }
+    }
+
+    function renderToken(token) {
+      document.getElementById('mcp-token-input').value = token;
+      const mcpUrl = window.location.origin + '/mcp';
+      const yaml = `mcp_servers:\n  meta_page:\n    url: "${mcpUrl}"\n    headers:\n      Authorization: "Bearer ${token}"\n    timeout: 60`;
+      document.getElementById('hermes-yaml').textContent = yaml;
+    }
+
+    function renderPages(pages) {
+      const el = document.getElementById('pages-list');
+      if (!pages.length) {
+        el.innerHTML = '<p class="muted">Chưa có Page nào được liên kết. Hãy thêm Page ở mục 3 bên dưới.</p>';
+        return;
+      }
+      el.innerHTML = pages.map(p => `
+        <div class="page-item">
+          <div>
+            <strong>${escapeHtml(p.page_name)}</strong>
+            ${p.is_default ? '<span class="badge">Mặc định</span>' : ''}
+            <div class="muted">Page ID: <code>${escapeHtml(p.page_id)}</code></div>
+          </div>
+          <div class="row">
+            ${p.is_default ? '' : `<button class="btn btn-secondary btn-sm" onclick="setDefaultPage('${escapeHtml(p.page_id)}')">Đặt mặc định</button>`}
+            <button class="btn btn-danger btn-sm" onclick="deletePage('${escapeHtml(p.page_id)}')">Hủy liên kết</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    async function submitAuth(e) {
+      e.preventDefault();
+      const username = document.getElementById('auth-username').value;
+      const password = document.getElementById('auth-password').value;
+      try {
+        await api(authMode === 'login' ? '/api/login' : '/api/register', {
+          method: 'POST',
+          body: JSON.stringify({ username, password }),
+        });
+        await loadMe();
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    }
+
+    async function logout() {
+      await api('/api/logout', { method: 'POST' }).catch(() => {});
+      location.reload();
+    }
+
+    function toggleTokenVisibility() {
+      const inp = document.getElementById('mcp-token-input');
+      inp.type = inp.type === 'password' ? 'text' : 'password';
+    }
+
+    function copyText(text, msg) {
+      navigator.clipboard.writeText(text).then(() => showAlert(msg, 'success'));
+    }
+
+    async function rotateToken() {
+      if (!confirm('Tạo lại Key sẽ làm cấu hình Hermes cũ ngừng hoạt động. Tiếp tục?')) return;
+      try {
+        const res = await api('/api/mcp-key/rotate', { method: 'POST' });
+        renderToken(res.mcp_token);
+        showAlert('Đã tạo MCP API Key mới!', 'success');
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    }
+
+    async function importViaUserToken(e) {
+      e.preventDefault();
+      const user_access_token = document.getElementById('user-access-token').value.trim();
+      try {
+        const res = await api('/api/pages/import-user-token', {
+          method: 'POST',
+          body: JSON.stringify({ user_access_token }),
+        });
+        document.getElementById('user-access-token').value = '';
+        showAlert(`Đã liên kết ${res.imported_count} Page thành công!`, 'success');
+        await loadMe();
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    }
+
+    async function addManualPage(e) {
+      e.preventDefault();
+      const page_id = document.getElementById('manual-page-id').value.trim();
+      const page_access_token = document.getElementById('manual-page-token').value.trim();
+      const page_name = document.getElementById('manual-page-name').value.trim() || null;
+      try {
+        await api('/api/pages/manual', {
+          method: 'POST',
+          body: JSON.stringify({ page_id, page_access_token, page_name }),
+        });
+        document.getElementById('form-manual').reset();
+        showAlert('Đã lưu Facebook Page thành công!', 'success');
+        await loadMe();
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    }
+
+    async function setDefaultPage(pageId) {
+      try {
+        await api(`/api/pages/${encodeURIComponent(pageId)}/default`, { method: 'POST' });
+        await loadMe();
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    }
+
+    async function deletePage(pageId) {
+      if (!confirm('Hủy liên kết Page này?')) return;
+      try {
+        await api(`/api/pages/${encodeURIComponent(pageId)}`, { method: 'DELETE' });
+        showAlert('Đã hủy liên kết Page.', 'success');
+        await loadMe();
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    }
+
+    loadMe();
+  </script>
+</body>
+</html>

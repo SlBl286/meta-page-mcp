@@ -2,38 +2,34 @@ use std::env;
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
-    pub meta_access_token: String,
-    pub default_page_id: Option<String>,
+    pub database_path: String,
     pub graph_api_version: String,
-    pub mcp_auth_token: Option<String>,
     pub port: u16,
+    pub public_base_url: Option<String>,
+    // Optional Meta OAuth app credentials (for "Connect with Facebook" button)
+    pub meta_app_id: Option<String>,
+    pub meta_app_secret: Option<String>,
+    // Optional legacy single-tenant fallback
+    pub fallback_meta_access_token: Option<String>,
+    pub fallback_page_id: Option<String>,
+    pub fallback_mcp_auth_token: Option<String>,
+}
+
+fn opt_env(key: &str) -> Option<String> {
+    env::var(key)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 impl AppConfig {
     /// Load configuration from environment variables.
     pub fn from_env() -> Result<Self, String> {
-        let meta_access_token = env::var("META_ACCESS_TOKEN")
-            .map_err(|_| "META_ACCESS_TOKEN environment variable is required".to_string())?;
+        let database_path =
+            opt_env("DATABASE_PATH").unwrap_or_else(|| "/app/data/meta_mcp.db".to_string());
 
-        if meta_access_token.trim().is_empty() {
-            return Err("META_ACCESS_TOKEN cannot be empty".to_string());
-        }
-
-        let default_page_id = env::var("META_PAGE_ID")
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty());
-
-        let graph_api_version = env::var("META_GRAPH_API_VERSION")
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| "v21.0".to_string());
-
-        let mcp_auth_token = env::var("MCP_AUTH_TOKEN")
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty());
+        let graph_api_version =
+            opt_env("META_GRAPH_API_VERSION").unwrap_or_else(|| "v21.0".to_string());
 
         let port = env::var("PORT")
             .ok()
@@ -41,11 +37,19 @@ impl AppConfig {
             .unwrap_or(8080);
 
         Ok(Self {
-            meta_access_token,
-            default_page_id,
+            database_path,
             graph_api_version,
-            mcp_auth_token,
             port,
+            public_base_url: opt_env("PUBLIC_BASE_URL"),
+            meta_app_id: opt_env("META_APP_ID"),
+            meta_app_secret: opt_env("META_APP_SECRET"),
+            fallback_meta_access_token: opt_env("META_ACCESS_TOKEN"),
+            fallback_page_id: opt_env("META_PAGE_ID"),
+            fallback_mcp_auth_token: opt_env("MCP_AUTH_TOKEN"),
         })
+    }
+
+    pub fn oauth_enabled(&self) -> bool {
+        self.meta_app_id.is_some() && self.meta_app_secret.is_some()
     }
 }
