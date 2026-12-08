@@ -6,6 +6,7 @@ pub struct AppConfig {
     pub graph_api_version: String,
     pub port: u16,
     pub public_base_url: Option<String>,
+    pub mcp_allowed_hosts: Option<String>,
     // Optional Meta OAuth app credentials (for "Connect with Facebook" button)
     pub meta_app_id: Option<String>,
     pub meta_app_secret: Option<String>,
@@ -41,6 +42,7 @@ impl AppConfig {
             graph_api_version,
             port,
             public_base_url: opt_env("PUBLIC_BASE_URL"),
+            mcp_allowed_hosts: opt_env("MCP_ALLOWED_HOSTS"),
             meta_app_id: opt_env("META_APP_ID"),
             meta_app_secret: opt_env("META_APP_SECRET"),
             fallback_meta_access_token: opt_env("META_ACCESS_TOKEN"),

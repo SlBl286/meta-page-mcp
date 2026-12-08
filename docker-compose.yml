@@ -20,6 +20,7 @@ services:
       - DATABASE_PATH=/app/data/meta_mcp.db
       - META_GRAPH_API_VERSION=${META_GRAPH_API_VERSION:-v21.0}
       - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}
+      - MCP_ALLOWED_HOSTS=${MCP_ALLOWED_HOSTS:-}
       - META_APP_ID=${META_APP_ID:-}
       - META_APP_SECRET=${META_APP_SECRET:-}
       # Tùy chọn: dùng cho chế độ single-user cũ nếu cần

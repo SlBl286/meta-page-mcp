@@ -115,9 +115,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cfg.fallback_page_id.clone(),
     );
 
-    let http_config = StreamableHttpServerConfig::default()
+    let mut http_config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true);
+
+    if let Some(hosts_raw) = &cfg.mcp_allowed_hosts {
+        let hosts: Vec<String> = hosts_raw
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if hosts.iter().any(|h| h == "*") {
+            http_config = http_config.disable_allowed_hosts();
+        } else if !hosts.is_empty() {
+            http_config = http_config.with_allowed_hosts(hosts);
+        }
+    } else {
+        // Behind a reverse proxy (NPM/Traefik/Caddy) in Portainer, allow forwarded Host headers.
+        // Set MCP_ALLOWED_HOSTS=domain1,domain2 to enforce a strict Host allowlist.
+        http_config = http_config.disable_allowed_hosts();
+    }
 
     let mcp_service = StreamableHttpService::new(
         move || Ok(mcp_server.clone()),
