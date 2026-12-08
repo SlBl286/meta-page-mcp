@@ -30,6 +30,7 @@ pub struct LinkedPageSummary {
 #[derive(Debug, Clone)]
 pub struct LinkedPageCredentials {
     pub page_id: String,
+    #[allow(dead_code)]
     pub page_name: String,
     pub page_access_token: String,
 }

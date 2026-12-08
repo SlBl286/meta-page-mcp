@@ -1,7 +1,7 @@
 use axum::http::request::Parts;
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{CallToolResult, Content, Implementation, ServerCapabilities, ServerInfo},
+    model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
     schemars,
     service::RequestContext,
     tool, tool_handler, tool_router, ErrorData as McpError, RoleServer, ServerHandler,
@@ -147,7 +147,7 @@ impl MetaPageMcpServer {
 
     fn extract_identity(ctx: &RequestContext<RoleServer>) -> Result<AuthenticatedIdentity, CallToolResult> {
         let parts = ctx.extensions.get::<Parts>().ok_or_else(|| {
-            CallToolResult::error(vec![Content::text(
+            CallToolResult::error(vec![ContentBlock::text(
                 "Internal error: missing HTTP request parts in MCP context.",
             )])
         })?;
@@ -157,7 +157,7 @@ impl MetaPageMcpServer {
             .get::<AuthenticatedIdentity>()
             .cloned()
             .ok_or_else(|| {
-                CallToolResult::error(vec![Content::text(
+                CallToolResult::error(vec![ContentBlock::text(
                     "Unauthorized: missing authenticated user identity.",
                 )])
             })
@@ -191,23 +191,23 @@ impl MetaPageMcpServer {
                                 "No Facebook Page is linked to user `{username}` yet. Open the Web UI to link your Page."
                             )
                         };
-                        Err(CallToolResult::error(vec![Content::text(msg)]))
+                        Err(CallToolResult::error(vec![ContentBlock::text(msg)]))
                     }
-                    Err(e) => Err(CallToolResult::error(vec![Content::text(format!(
+                    Err(e) => Err(CallToolResult::error(vec![ContentBlock::text(format!(
                         "Database error resolving Page credentials: {e}"
                     ))])),
                 }
             }
             AuthenticatedIdentity::FallbackEnv => {
                 let token = self.fallback_meta_token.clone().ok_or_else(|| {
-                    CallToolResult::error(vec![Content::text(
+                    CallToolResult::error(vec![ContentBlock::text(
                         "Server fallback META_ACCESS_TOKEN is not configured.",
                     )])
                 })?;
                 let page_id = clean_requested
                     .or_else(|| self.fallback_page_id.clone())
                     .ok_or_else(|| {
-                        CallToolResult::error(vec![Content::text(
+                        CallToolResult::error(vec![ContentBlock::text(
                             "Missing page_id: pass `page_id` or set META_PAGE_ID.",
                         )])
                     })?;
@@ -220,9 +220,9 @@ impl MetaPageMcpServer {
         match res {
             Ok(val) => {
                 let pretty = serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
-                Ok(CallToolResult::success(vec![Content::text(pretty)]))
+                Ok(CallToolResult::success(vec![ContentBlock::text(pretty)]))
             }
-            Err(err) => Ok(CallToolResult::error(vec![Content::text(err.to_string())])),
+            Err(err) => Ok(CallToolResult::error(vec![ContentBlock::text(err.to_string())])),
         }
     }
 }
@@ -247,11 +247,11 @@ impl MetaPageMcpServer {
                             "username": username,
                             "pages": pages,
                         });
-                        Ok(CallToolResult::success(vec![Content::text(
+                        Ok(CallToolResult::success(vec![ContentBlock::text(
                             serde_json::to_string_pretty(&out).unwrap_or_else(|_| out.to_string()),
                         )]))
                     }
-                    Err(e) => Ok(CallToolResult::error(vec![Content::text(format!(
+                    Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(format!(
                         "Database error: {e}"
                     ))])),
                 }
@@ -261,7 +261,7 @@ impl MetaPageMcpServer {
                     "mode": "fallback_env",
                     "default_page_id": self.fallback_page_id,
                 });
-                Ok(CallToolResult::success(vec![Content::text(
+                Ok(CallToolResult::success(vec![ContentBlock::text(
                     serde_json::to_string_pretty(&out).unwrap_or_else(|_| out.to_string()),
                 )]))
             }
@@ -306,7 +306,7 @@ impl MetaPageMcpServer {
             Err(err_res) => return Ok(err_res),
         };
         if args.message.trim().is_empty() {
-            return Ok(CallToolResult::error(vec![Content::text(
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
                 "Error: `message` cannot be empty.",
             )]));
         }
@@ -349,7 +349,7 @@ impl MetaPageMcpServer {
             Err(err_res) => return Ok(err_res),
         };
         if args.message.trim().is_empty() {
-            return Ok(CallToolResult::error(vec![Content::text(
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
                 "Error: `message` cannot be empty.",
             )]));
         }
@@ -406,7 +406,7 @@ impl MetaPageMcpServer {
             && args.website.is_none()
             && args.phone.is_none()
         {
-            return Ok(CallToolResult::error(vec![Content::text(
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
                 "Error: provide at least one field to update (`about`, `description`, `website`, or `phone`).",
             )]));
         }
@@ -435,7 +435,7 @@ impl MetaPageMcpServer {
             Err(err_res) => return Ok(err_res),
         };
         if args.picture_url.trim().is_empty() {
-            return Ok(CallToolResult::error(vec![Content::text(
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
                 "Error: `picture_url` cannot be empty.",
             )]));
         }
@@ -457,7 +457,7 @@ impl MetaPageMcpServer {
             Err(err_res) => return Ok(err_res),
         };
         if args.cover_url.trim().is_empty() {
-            return Ok(CallToolResult::error(vec![Content::text(
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
                 "Error: `cover_url` cannot be empty.",
             )]));
         }
@@ -477,15 +477,14 @@ impl MetaPageMcpServer {
 
 #[tool_handler]
 impl ServerHandler for MetaPageMcpServer {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo {
-            capabilities: ServerCapabilities::builder().enable_tools().build(),
-            server_info: Implementation::from_build_env(),
-            instructions: Some(
-                "Multi-user MCP server for managing Facebook Pages via the Meta Graph API. Call `list_my_pages` to see the user's linked Pages."
-                    .to_string(),
-            ),
-            ..Default::default()
-        }
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new(
+                "meta-page-mcp",
+                env!("CARGO_PKG_VERSION"),
+            ))
+            .with_instructions(
+                "Multi-user MCP server for managing Facebook Pages via the Meta Graph API. Call `list_my_pages` to see the user's linked Pages.",
+            )
     }
 }
