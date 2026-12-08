@@ -5,10 +5,17 @@ services:
       dockerfile: Dockerfile
     container_name: meta-page-mcp
     restart: unless-stopped
+    # Nếu đã đi qua reverse proxy (NPM/Traefik/Caddy) cùng network proxy,
+    # bạn có thể bỏ hoặc comment mục `ports` và chỉ dùng `expose` bên dưới.
     ports:
-      - "8080:8080"
+      - "${APP_PORT:-8080}:8080"
+    expose:
+      - "8080"
     volumes:
       - meta_mcp_data:/app/data
+    networks:
+      - default
+      - proxy
     environment:
       - DATABASE_PATH=/app/data/meta_mcp.db
       - META_GRAPH_API_VERSION=${META_GRAPH_API_VERSION:-v21.0}
@@ -20,7 +27,7 @@ services:
       - META_PAGE_ID=${META_PAGE_ID:-}
       - MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN:-}
       - PORT=8080
-      - RUST_LOG=info,meta_page_mcp=debug
+      - RUST_LOG=${RUST_LOG:-info,meta_page_mcp=debug}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
       interval: 30s
@@ -30,3 +37,9 @@ services:
 
 volumes:
   meta_mcp_data:
+
+networks:
+  default:
+  proxy:
+    external: true
+    name: ${PROXY_NETWORK:-proxy}
