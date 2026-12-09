@@ -65,6 +65,8 @@ pub struct OAuthLoginQuery {
 pub fn web_router(state: WebState) -> Router {
     Router::new()
         .route("/", get(index_handler))
+        .route("/privacy", get(privacy_handler))
+        .route("/data-deletion", get(data_deletion_handler))
         .route("/api/register", post(register_handler))
         .route("/api/login", post(login_handler))
         .route("/api/logout", post(logout_handler))
@@ -89,6 +91,72 @@ pub fn web_router(state: WebState) -> Router {
 async fn index_handler() -> Html<&'static str> {
     Html(INDEX_HTML)
 }
+
+async fn privacy_handler() -> Html<&'static str> {
+    Html(PRIVACY_HTML)
+}
+
+async fn data_deletion_handler() -> Html<&'static str> {
+    Html(DATA_DELETION_HTML)
+}
+
+const PRIVACY_HTML: &str = r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — Meta Page MCP</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; max-width: 760px; margin: 40px auto; padding: 0 20px; line-height: 1.6; color: #1e293b; }
+    h1, h2 { color: #0f172a; }
+    .muted { color: #64748b; font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <h1>Privacy Policy</h1>
+  <p class="muted">Last updated: 2026</p>
+
+  <h2>1. Overview</h2>
+  <p>Meta Page MCP ("the Service") is a self-hosted tool that allows Page administrators to connect and manage their own Facebook Pages, linked Instagram Business/Creator accounts, and Threads accounts via official Meta APIs.</p>
+
+  <h2>2. Information We Collect</h2>
+  <ul>
+    <li><strong>Account credentials:</strong> Username and salted password hash (Argon2) created by the user on the self-hosted portal.</li>
+    <li><strong>Meta API tokens and metadata:</strong> Page IDs, Page names, linked Instagram/Threads account IDs, and OAuth access tokens explicitly authorized by the user.</li>
+  </ul>
+
+  <h2>3. How We Use Information</h2>
+  <p>Collected data is used solely to authenticate requests to the Meta Graph API and Threads API on behalf of the user (such as publishing posts, photos, videos, reading comments, and viewing Page insights). We do not sell, rent, or share user data with any third parties.</p>
+
+  <h2>4. Data Storage &amp; Security</h2>
+  <p>All tokens and account records are stored locally in the operator's private SQLite database. Access to the MCP endpoint is protected by per-user Bearer API keys.</p>
+
+  <h2>5. Data Deletion</h2>
+  <p>Users may revoke access and delete their stored Facebook Page, Instagram, or Threads tokens at any time directly from the Web UI dashboard, or by removing the app in Facebook Settings &rarr; Business Integrations. See <a href="/data-deletion">Data Deletion Instructions</a> for details.</p>
+</body>
+</html>"#;
+
+const DATA_DELETION_HTML: &str = r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Data Deletion Instructions — Meta Page MCP</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; max-width: 760px; margin: 40px auto; padding: 0 20px; line-height: 1.6; color: #1e293b; }
+    h1, h2 { color: #0f172a; }
+  </style>
+</head>
+<body>
+  <h1>User Data Deletion Instructions</h1>
+  <p>To remove your connected Facebook Page, Instagram, or Threads data from Meta Page MCP:</p>
+  <ol>
+    <li>Log in to your Meta Page MCP Web UI dashboard.</li>
+    <li>Click <strong>Delete / Remove</strong> next to any linked Facebook Page, Instagram account, or Threads account. This immediately deletes the stored access token and metadata from our database.</li>
+    <li>Optionally, revoke app permissions in your Facebook account under <strong>Settings &amp; Privacy &rarr; Settings &rarr; Business Integrations</strong>.</li>
+  </ol>
+</body>
+</html>"#;
 
 fn extract_session_token(headers: &HeaderMap) -> Option<String> {
     let cookie_header = headers.get(COOKIE)?.to_str().ok()?;
