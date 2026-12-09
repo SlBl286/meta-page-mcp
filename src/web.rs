@@ -362,7 +362,7 @@ async fn meta_oauth_login_handler(State(state): State<WebState>, headers: Header
     };
 
     let redirect_uri = resolve_oauth_redirect_uri(&state.config, &headers);
-    let scopes = "pages_show_list,pages_read_engagement,pages_manage_posts,pages_manage_engagement,pages_manage_metadata";
+    let scopes = "pages_show_list,pages_read_engagement,pages_read_user_content,pages_manage_posts,pages_manage_engagement,pages_manage_metadata,read_insights";
     let auth_url = format!(
         "https://www.facebook.com/{}/dialog/oauth?client_id={}&redirect_uri={}&state={}&scope={}",
         state.config.graph_api_version,

@@ -10,6 +10,9 @@ pub enum MetaApiError {
     #[error("HTTP request failed: {0}")]
     Http(#[from] reqwest::Error),
 
+    #[error("Meta Graph API permission error (missing scope '{scope}'): {hint}")]
+    Permission { scope: String, hint: String },
+
     #[error("Meta Graph API error (code {code}, type {error_type}): {message}")]
     Graph {
         code: i64,
@@ -37,6 +40,19 @@ struct GraphErrorDetail {
 
 fn default_error_type() -> String {
     "Unknown".to_string()
+}
+
+fn extract_missing_permission(message: &str) -> Option<String> {
+    let prefix = "requires the '";
+    let start = message.find(prefix)? + prefix.len();
+    let rest = &message[start..];
+    let end = rest.find("' permission")?;
+    let scope = rest[..end].trim();
+    if scope.is_empty() {
+        None
+    } else {
+        Some(scope.to_string())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -91,6 +107,14 @@ impl MetaGraphClient {
         }
 
         if let Ok(err_env) = serde_json::from_str::<GraphErrorEnvelope>(&body) {
+            if err_env.error.code == 10 {
+                if let Some(scope) = extract_missing_permission(&err_env.error.message) {
+                    return Err(MetaApiError::Permission {
+                        scope,
+                        hint: "Token đang thiếu scope này. Vào portal, xoá liên kết Page rồi bấm 'Kết nối nhanh bằng Facebook (OAuth)' lại để cấp quyền mới.".to_string(),
+                    });
+                }
+            }
             return Err(MetaApiError::Graph {
                 code: err_env.error.code,
                 error_type: err_env.error.error_type,
