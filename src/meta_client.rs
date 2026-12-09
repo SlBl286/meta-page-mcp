@@ -308,6 +308,81 @@ impl MetaGraphClient {
         self.parse_response(resp).await
     }
 
+    /// Update the text message of an existing Facebook Page post.
+    pub async fn update_post(
+        &self,
+        access_token: &str,
+        post_id: &str,
+        message: &str,
+    ) -> Result<Value, MetaApiError> {
+        let url = self.endpoint(post_id);
+        let resp = self
+            .http
+            .post(&url)
+            .bearer_auth(access_token)
+            .json(&json!({ "message": message }))
+            .send()
+            .await?;
+
+        self.parse_response(resp).await
+    }
+
+    /// List photo albums belonging to a Facebook Page.
+    pub async fn list_albums(
+        &self,
+        access_token: &str,
+        page_id: &str,
+        limit: u32,
+    ) -> Result<Value, MetaApiError> {
+        let url = self.endpoint(&format!("{page_id}/albums"));
+        let limit_str = limit.clamp(1, 100).to_string();
+        let resp = self
+            .http
+            .get(&url)
+            .bearer_auth(access_token)
+            .query(&[
+                (
+                    "fields",
+                    "id,name,description,count,link,created_time,updated_time",
+                ),
+                ("limit", limit_str.as_str()),
+            ])
+            .send()
+            .await?;
+
+        self.parse_response(resp).await
+    }
+
+    /// Upload a photo from a public URL into an existing Facebook Page album.
+    pub async fn upload_photo_to_album(
+        &self,
+        access_token: &str,
+        album_id: &str,
+        image_url: &str,
+        caption: Option<&str>,
+        published: Option<bool>,
+    ) -> Result<Value, MetaApiError> {
+        let url = self.endpoint(&format!("{album_id}/photos"));
+        let mut payload = serde_json::Map::new();
+        payload.insert("url".to_string(), json!(image_url));
+        if let Some(cap) = caption.filter(|s| !s.trim().is_empty()) {
+            payload.insert("caption".to_string(), json!(cap));
+        }
+        if let Some(pub_flag) = published {
+            payload.insert("published".to_string(), json!(pub_flag));
+        }
+
+        let resp = self
+            .http
+            .post(&url)
+            .bearer_auth(access_token)
+            .json(&Value::Object(payload))
+            .send()
+            .await?;
+
+        self.parse_response(resp).await
+    }
+
     /// List comments on a post or comment object.
     pub async fn list_comments(
         &self,

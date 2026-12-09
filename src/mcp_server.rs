@@ -58,6 +58,38 @@ pub struct CreatePostArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct UpdatePostArgs {
+    #[schemars(description = "Facebook Page ID owning the post. Optional if you have a default Page linked.")]
+    pub page_id: Option<String>,
+    #[schemars(description = "Graph API ID of the Page post to update (e.g., 123456789_987654321).")]
+    pub post_id: String,
+    #[schemars(description = "New full text content (message) for the post.")]
+    pub message: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ListAlbumsArgs {
+    #[schemars(description = "Facebook Page ID. Optional if you have a default Page linked.")]
+    pub page_id: Option<String>,
+    #[schemars(description = "Maximum number of albums to return (1-100, default 25).")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct UploadPhotoToAlbumArgs {
+    #[schemars(description = "Facebook Page ID owning the album. Optional if you have a default Page linked.")]
+    pub page_id: Option<String>,
+    #[schemars(description = "Facebook Album ID (get this from `list_page_albums`).")]
+    pub album_id: String,
+    #[schemars(description = "Publicly accessible HTTP/HTTPS URL of the image to upload (JPEG, PNG, etc., < 10 MB).")]
+    pub image_url: String,
+    #[schemars(description = "Optional caption / description text for the photo.")]
+    pub caption: Option<String>,
+    #[schemars(description = "Whether to publish immediately to the album (true, default) or upload unpublished (false).")]
+    pub published: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PublishVideoArgs {
     #[schemars(description = "Facebook Page ID. Optional if you have a default Page linked.")]
     pub page_id: Option<String>,
@@ -574,6 +606,83 @@ impl MetaPageMcpServer {
                     args.link.as_deref(),
                     args.published,
                     args.scheduled_publish_time,
+                )
+                .await,
+        )
+    }
+
+    #[tool(description = "Update the text message of an existing Facebook Page post (useful for maintaining a pinned table-of-contents / index post).")]
+    async fn update_page_post(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<UpdatePostArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (_, token) = match self.resolve_page_auth(&ctx, args.page_id) {
+            Ok(v) => v,
+            Err(err_res) => return Ok(err_res),
+        };
+        let post_id = args.post_id.trim();
+        if post_id.is_empty() {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                "Error: `post_id` cannot be empty.",
+            )]));
+        }
+        if args.message.trim().is_empty() {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                "Error: `message` cannot be empty.",
+            )]));
+        }
+        Self::to_tool_result(
+            self.client
+                .update_post(&token, post_id, &args.message)
+                .await,
+        )
+    }
+
+    #[tool(description = "List existing photo albums on a Facebook Page (returns album IDs, names, descriptions, photo counts, and links).")]
+    async fn list_page_albums(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<ListAlbumsArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (page_id, token) = match self.resolve_page_auth(&ctx, args.page_id) {
+            Ok(v) => v,
+            Err(err_res) => return Ok(err_res),
+        };
+        let limit = args.limit.unwrap_or(25);
+        Self::to_tool_result(self.client.list_albums(&token, &page_id, limit).await)
+    }
+
+    #[tool(description = "Upload a photo from a public URL into an existing Facebook Page album (get album_id from `list_page_albums`).")]
+    async fn upload_photo_to_album(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<UploadPhotoToAlbumArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (_, token) = match self.resolve_page_auth(&ctx, args.page_id) {
+            Ok(v) => v,
+            Err(err_res) => return Ok(err_res),
+        };
+        let album_id = args.album_id.trim();
+        if album_id.is_empty() {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                "Error: `album_id` cannot be empty.",
+            )]));
+        }
+        let image_url = args.image_url.trim();
+        if image_url.is_empty() {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                "Error: `image_url` cannot be empty.",
+            )]));
+        }
+        Self::to_tool_result(
+            self.client
+                .upload_photo_to_album(
+                    &token,
+                    album_id,
+                    image_url,
+                    args.caption.as_deref(),
+                    args.published,
                 )
                 .await,
         )
