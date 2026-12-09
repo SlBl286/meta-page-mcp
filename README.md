@@ -25,6 +25,7 @@ MCP (Model Context Protocol) server viết bằng **Rust** (`rmcp` + `axum` + `r
 | `get_page_info` | Lấy thông tin cơ bản của Facebook Page (tên, mô tả, lượt thích, followers, link) |
 | `list_page_posts` | Lấy danh sách bài viết gần đây kèm thống kê likes, comments, shares |
 | `create_page_post` | Đăng bài viết mới, tạo bản nháp (`published: false`), hoặc hẹn giờ đăng (`scheduled_publish_time`) |
+| `create_page_photo_post` | Đăng bài viết kèm 1 hoặc nhiều ảnh lên Facebook Page (từ `image_urls` công khai hoặc `image_paths` trên server; hỗ trợ bản nháp và hẹn giờ) |
 | `update_page_post` | Chỉnh sửa nội dung chữ (`message`) của bài viết đã đăng (tiện cập nhật bài Mục lục ghim đầu Page) |
 | `list_page_albums` | Liệt kê các album ảnh hiện có trên Facebook Page kèm `album_id`, tên, mô tả, số ảnh và link |
 | `upload_photo_to_album` | Đăng ảnh từ URL công khai kèm caption vào một album có sẵn trên Facebook Page |

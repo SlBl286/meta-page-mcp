@@ -383,6 +383,123 @@ impl MetaGraphClient {
         self.parse_response(resp).await
     }
 
+    /// Publish a single photo post directly to `/{page_id}/photos` from a public URL.
+    pub async fn create_photo_post_from_url(
+        &self,
+        access_token: &str,
+        page_id: &str,
+        image_url: &str,
+        message: Option<&str>,
+        published: Option<bool>,
+        scheduled_publish_time: Option<i64>,
+    ) -> Result<Value, MetaApiError> {
+        let url = self.endpoint(&format!("{page_id}/photos"));
+        let mut payload = serde_json::Map::new();
+        payload.insert("url".to_string(), json!(image_url));
+        if let Some(msg) = message.filter(|s| !s.trim().is_empty()) {
+            payload.insert("message".to_string(), json!(msg));
+        }
+        if let Some(ts) = scheduled_publish_time {
+            payload.insert("published".to_string(), json!(false));
+            payload.insert("scheduled_publish_time".to_string(), json!(ts));
+        } else if let Some(pub_flag) = published {
+            payload.insert("published".to_string(), json!(pub_flag));
+        }
+
+        let resp = self
+            .http
+            .post(&url)
+            .bearer_auth(access_token)
+            .json(&Value::Object(payload))
+            .send()
+            .await?;
+
+        self.parse_response(resp).await
+    }
+
+    /// Publish a single photo post directly to `/{page_id}/photos` from raw image bytes.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_photo_post_bytes(
+        &self,
+        access_token: &str,
+        page_id: &str,
+        filename: &str,
+        bytes: Vec<u8>,
+        message: Option<&str>,
+        published: Option<bool>,
+        scheduled_publish_time: Option<i64>,
+    ) -> Result<Value, MetaApiError> {
+        let url = self.endpoint(&format!("{page_id}/photos"));
+        let file_part = reqwest::multipart::Part::bytes(bytes).file_name(filename.to_string());
+        let mut form = reqwest::multipart::Form::new().part("source", file_part);
+
+        if let Some(msg) = message.filter(|s| !s.trim().is_empty()) {
+            form = form.text("message", msg.to_string());
+        }
+        if let Some(ts) = scheduled_publish_time {
+            form = form
+                .text("published", "false")
+                .text("scheduled_publish_time", ts.to_string());
+        } else if let Some(pub_flag) = published {
+            form = form.text("published", pub_flag.to_string());
+        }
+
+        let resp = self
+            .http
+            .post(&url)
+            .timeout(Duration::from_secs(120))
+            .bearer_auth(access_token)
+            .multipart(form)
+            .send()
+            .await?;
+
+        self.parse_response(resp).await
+    }
+
+    /// Publish a multi-photo post to `/{page_id}/feed` attaching previously uploaded unpublished photo IDs.
+    pub async fn create_multi_photo_post(
+        &self,
+        access_token: &str,
+        page_id: &str,
+        photo_ids: &[String],
+        message: Option<&str>,
+        published: Option<bool>,
+        scheduled_publish_time: Option<i64>,
+    ) -> Result<Value, MetaApiError> {
+        let url = self.endpoint(&format!("{page_id}/feed"));
+        let mut payload = serde_json::Map::new();
+        let attached: Vec<Value> = photo_ids
+            .iter()
+            .map(|id| json!({ "media_fbid": id }))
+            .collect();
+        payload.insert("attached_media".to_string(), Value::Array(attached));
+
+        if let Some(msg) = message.filter(|s| !s.trim().is_empty()) {
+            payload.insert("message".to_string(), json!(msg));
+        }
+        if let Some(ts) = scheduled_publish_time {
+            payload.insert("published".to_string(), json!(false));
+            payload.insert("scheduled_publish_time".to_string(), json!(ts));
+        } else if let Some(pub_flag) = published {
+            payload.insert("published".to_string(), json!(pub_flag));
+        }
+
+        let resp = self
+            .http
+            .post(&url)
+            .bearer_auth(access_token)
+            .json(&Value::Object(payload))
+            .send()
+            .await?;
+
+        let post_json = self.parse_response(resp).await?;
+        Ok(json!({
+            "id": post_json.get("id").cloned().unwrap_or(Value::Null),
+            "attached_photo_ids": photo_ids,
+            "post": post_json,
+        }))
+    }
+
     /// List comments on a post or comment object.
     pub async fn list_comments(
         &self,

@@ -58,6 +58,22 @@ pub struct CreatePostArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct CreatePhotoPostArgs {
+    #[schemars(description = "Facebook Page ID. Optional if you have a default Page linked.")]
+    pub page_id: Option<String>,
+    #[schemars(description = "Optional caption / text content of the post.")]
+    pub message: Option<String>,
+    #[schemars(description = "One or more publicly accessible HTTP/HTTPS image URLs to attach to the post (supports single photo or multi-photo post).")]
+    pub image_urls: Option<Vec<String>>,
+    #[schemars(description = "One or more absolute local image file paths on the server host (optional alternative to image_urls).")]
+    pub image_paths: Option<Vec<String>>,
+    #[schemars(description = "Whether to publish immediately (true, default) or create an unpublished draft (false).")]
+    pub published: Option<bool>,
+    #[schemars(description = "Optional Unix timestamp (seconds) to schedule the post in the future (10 min to 30 days ahead).")]
+    pub scheduled_publish_time: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct UpdatePostArgs {
     #[schemars(description = "Facebook Page ID owning the post. Optional if you have a default Page linked.")]
     pub page_id: Option<String>,
@@ -604,6 +620,153 @@ impl MetaPageMcpServer {
                     &page_id,
                     &args.message,
                     args.link.as_deref(),
+                    args.published,
+                    args.scheduled_publish_time,
+                )
+                .await,
+        )
+    }
+
+    #[tool(description = "Publish a post with one or multiple photos to a Facebook Page feed (from public image_urls or local image_paths; supports drafts and scheduling).")]
+    async fn create_page_photo_post(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<CreatePhotoPostArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (page_id, token) = match self.resolve_page_auth(&ctx, args.page_id) {
+            Ok(v) => v,
+            Err(err_res) => return Ok(err_res),
+        };
+
+        let mut sources: Vec<VideoSource> = Vec::new();
+        if let Some(urls) = args.image_urls {
+            for u in urls {
+                let trimmed = u.trim();
+                if !trimmed.is_empty() {
+                    sources.push(VideoSource::Url(trimmed.to_string()));
+                }
+            }
+        }
+        if let Some(paths) = args.image_paths {
+            for p in paths {
+                let trimmed = p.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                match tokio::fs::read(trimmed).await {
+                    Ok(bytes) if bytes.is_empty() => {
+                        return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
+                            "Error: Image file at `{trimmed}` is empty."
+                        ))]));
+                    }
+                    Ok(bytes) => {
+                        let filename = std::path::Path::new(trimmed)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("photo.jpg")
+                            .to_string();
+                        sources.push(VideoSource::Local { filename, bytes });
+                    }
+                    Err(e) => {
+                        return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
+                            "Error reading local image file `{trimmed}`: {e}"
+                        ))]));
+                    }
+                }
+            }
+        }
+
+        if sources.is_empty() {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                "Error: Provide at least one image in `image_urls` or `image_paths`.",
+            )]));
+        }
+
+        let message = args
+            .message
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if sources.len() == 1 {
+            let single = sources.into_iter().next().unwrap();
+            let res = match single {
+                VideoSource::Url(url) => {
+                    self.client
+                        .create_photo_post_from_url(
+                            &token,
+                            &page_id,
+                            &url,
+                            message,
+                            args.published,
+                            args.scheduled_publish_time,
+                        )
+                        .await
+                }
+                VideoSource::Local { filename, bytes } => {
+                    self.client
+                        .create_photo_post_bytes(
+                            &token,
+                            &page_id,
+                            &filename,
+                            bytes,
+                            message,
+                            args.published,
+                            args.scheduled_publish_time,
+                        )
+                        .await
+                }
+            };
+            return Self::to_tool_result(res);
+        }
+
+        // Multiple photos: upload each as unpublished first, then attach them to a single /{page_id}/feed post.
+        let mut photo_ids: Vec<String> = Vec::with_capacity(sources.len());
+        for src in sources {
+            let upload_res = match src {
+                VideoSource::Url(url) => {
+                    self.client
+                        .create_photo_post_from_url(&token, &page_id, &url, None, Some(false), None)
+                        .await
+                }
+                VideoSource::Local { filename, bytes } => {
+                    self.client
+                        .create_photo_post_bytes(
+                            &token,
+                            &page_id,
+                            &filename,
+                            bytes,
+                            None,
+                            Some(false),
+                            None,
+                        )
+                        .await
+                }
+            };
+
+            let val = match upload_res {
+                Ok(v) => v,
+                Err(err) => {
+                    return Ok(CallToolResult::error(vec![ContentBlock::text(
+                        err.to_string(),
+                    )]));
+                }
+            };
+            let Some(pid) = val.get("id").and_then(|v| v.as_str()).map(str::to_string) else {
+                return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
+                    "Unexpected response uploading photo for multi-photo post: {val}"
+                ))]));
+            };
+            photo_ids.push(pid);
+        }
+
+        Self::to_tool_result(
+            self.client
+                .create_multi_photo_post(
+                    &token,
+                    &page_id,
+                    &photo_ids,
+                    message,
                     args.published,
                     args.scheduled_publish_time,
                 )
