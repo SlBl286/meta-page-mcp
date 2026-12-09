@@ -209,7 +209,10 @@
 
       <!-- 2. Linked Pages -->
       <div class="card">
-        <h2>2. Facebook Pages đã liên kết</h2>
+        <div class="row" style="justify-content: space-between; margin-bottom: 12px;">
+          <h2 style="margin: 0;">2. Facebook Pages đã liên kết</h2>
+          <a id="fb-reconnect-btn" href="/auth/meta/login?rerequest=1" class="btn btn-fb btn-sm hidden">Kết nối lại Facebook (OAuth)</a>
+        </div>
         <div id="pages-list">
           <p class="muted">Đang tải...</p>
         </div>
@@ -248,7 +251,10 @@
       <div class="card">
         <h2>3. Liên kết thêm Facebook Page</h2>
         <div id="oauth-section" class="hidden" style="margin-bottom: 16px;">
-          <a href="/auth/meta/login" class="btn btn-fb">Kết nối nhanh bằng Facebook (OAuth)</a>
+          <div class="row">
+            <a href="/auth/meta/login" class="btn btn-fb">Kết nối nhanh bằng Facebook (OAuth)</a>
+            <a href="/auth/meta/login?rerequest=1" class="btn btn-secondary">Kết nối lại / Cấp lại quyền (OAuth)</a>
+          </div>
           <p class="muted mt-12">Hoặc nhập token thủ công bên dưới:</p>
         </div>
 
@@ -338,6 +344,10 @@
         document.getElementById('user-bar').classList.remove('hidden');
         document.getElementById('header-username').textContent = data.username;
         document.getElementById('oauth-section').classList.toggle('hidden', !data.oauth_enabled);
+        document.getElementById('fb-reconnect-btn').classList.toggle(
+          'hidden',
+          !(data.oauth_enabled && (data.pages || []).length > 0),
+        );
         document.getElementById('threads-oauth-section').classList.toggle('hidden', !data.threads_oauth_enabled);
         renderToken(data.mcp_token);
         renderPages(data.pages || []);

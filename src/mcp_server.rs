@@ -76,6 +76,29 @@ pub struct PublishVideoArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct PublishPageVideoArgs {
+    #[schemars(description = "Facebook Page ID. Optional if you have a default Page linked.")]
+    pub page_id: Option<String>,
+    #[schemars(description = "Public HTTPS URL of the video. Use this when the file is hosted (preferred).")]
+    pub video_url: Option<String>,
+    #[schemars(description = "Absolute path to the video on the server host. Use only if the file is local to the server.")]
+    pub video_path: Option<String>,
+    #[schemars(description = "Caption / description of the video post.")]
+    pub description: String,
+    #[schemars(description = "Optional title of the video (max 255 characters).")]
+    pub title: Option<String>,
+    #[schemars(description = "Whether to publish immediately (true, default) or create an unpublished/scheduled video (false).")]
+    pub published: Option<bool>,
+    #[schemars(description = "Optional Unix timestamp (seconds) to schedule the video (10 min to 6 months ahead; requires published=false or omitted).")]
+    pub scheduled_publish_time: Option<i64>,
+}
+
+enum VideoSource {
+    Url(String),
+    Local { filename: String, bytes: Vec<u8> },
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ListCommentsArgs {
     #[schemars(description = "Facebook Page ID owning the post (optional; uses your default Page if omitted).")]
     pub page_id: Option<String>,
@@ -298,6 +321,84 @@ impl MetaPageMcpServer {
         }
     }
 
+    async fn resolve_video_source(
+        video_url: Option<&str>,
+        video_path: Option<&str>,
+    ) -> Result<VideoSource, CallToolResult> {
+        let url = video_url.map(str::trim).filter(|s| !s.is_empty());
+        let path = video_path.map(str::trim).filter(|s| !s.is_empty());
+
+        match (url, path) {
+            (Some(_), Some(_)) => Err(CallToolResult::error(vec![ContentBlock::text(
+                "Error: Provide either `video_url` or `video_path`, not both.",
+            )])),
+            (None, None) => Err(CallToolResult::error(vec![ContentBlock::text(
+                "Error: Must provide either `video_url` or `video_path`.",
+            )])),
+            (Some(u), None) => Ok(VideoSource::Url(u.to_string())),
+            (None, Some(p)) => match tokio::fs::read(p).await {
+                Ok(bytes) if bytes.is_empty() => Err(CallToolResult::error(vec![ContentBlock::text(
+                    format!("Error: Video file at `{p}` is empty."),
+                )])),
+                Ok(bytes) => {
+                    let filename = std::path::Path::new(p)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("video.mp4")
+                        .to_string();
+                    Ok(VideoSource::Local { filename, bytes })
+                }
+                Err(e) => Err(CallToolResult::error(vec![ContentBlock::text(format!(
+                    "Error reading local video file `{p}`: {e}"
+                ))])),
+            },
+        }
+    }
+
+    async fn poll_video_until_ready(
+        &self,
+        token: &str,
+        video_id: &str,
+    ) -> Result<(String, Option<String>), CallToolResult> {
+        let mut last_status = "processing".to_string();
+        let mut permalink_url: Option<String> = None;
+
+        for _ in 0..30 {
+            match self.client.get_video_status(token, video_id).await {
+                Ok(status_json) => {
+                    if let Some(link) = status_json.get("permalink_url").and_then(|v| v.as_str()) {
+                        permalink_url = Some(link.to_string());
+                    }
+                    if let Some(vs) = status_json
+                        .pointer("/status/video_status")
+                        .and_then(|v| v.as_str())
+                    {
+                        last_status = vs.to_string();
+                        match vs {
+                            "ready" => break,
+                            "error" | "upload_failed" | "expired" => {
+                                return Err(CallToolResult::error(vec![ContentBlock::text(
+                                    format!(
+                                        "Facebook video processing failed (video_id={video_id}, status={vs}): {status_json}"
+                                    ),
+                                )]));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Err(err) => {
+                    return Err(CallToolResult::error(vec![ContentBlock::text(
+                        err.to_string(),
+                    )]));
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+
+        Ok((last_status, permalink_url))
+    }
+
     /// Resolve (ig_user_id, access_token) for the current authenticated user.
     fn resolve_instagram_auth(
         &self,
@@ -489,31 +590,6 @@ impl MetaPageMcpServer {
             Err(err_res) => return Ok(err_res),
         };
 
-        let video_url = args
-            .video_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let video_path = args
-            .video_path
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-
-        match (video_url, video_path) {
-            (Some(_), Some(_)) => {
-                return Ok(CallToolResult::error(vec![ContentBlock::text(
-                    "Error: Provide either `video_url` or `video_path`, not both.",
-                )]));
-            }
-            (None, None) => {
-                return Ok(CallToolResult::error(vec![ContentBlock::text(
-                    "Error: Must provide either `video_url` or `video_path`.",
-                )]));
-            }
-            _ => {}
-        }
-
         let description = args.description.trim();
         if description.is_empty() {
             return Ok(CallToolResult::error(vec![ContentBlock::text(
@@ -541,22 +617,14 @@ impl MetaPageMcpServer {
             )]));
         }
 
-        let local_bytes = if let Some(path) = video_path {
-            match tokio::fs::read(path).await {
-                Ok(bytes) if bytes.is_empty() => {
-                    return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
-                        "Error: Video file at `{path}` is empty."
-                    ))]));
-                }
-                Ok(bytes) => Some(bytes),
-                Err(e) => {
-                    return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
-                        "Error reading local video file `{path}`: {e}"
-                    ))]));
-                }
-            }
-        } else {
-            None
+        let source = match Self::resolve_video_source(
+            args.video_url.as_deref(),
+            args.video_path.as_deref(),
+        )
+        .await
+        {
+            Ok(s) => s,
+            Err(err_res) => return Ok(err_res),
         };
 
         let (video_id, upload_url) = match self.client.start_reel_upload(&token, &page_id).await {
@@ -568,21 +636,16 @@ impl MetaPageMcpServer {
             }
         };
 
-        let upload_res = match (local_bytes, video_url) {
-            (Some(bytes), _) => {
+        let upload_res = match source {
+            VideoSource::Local { bytes, .. } => {
                 self.client
                     .upload_reel_bytes(&token, &upload_url, bytes)
                     .await
             }
-            (None, Some(url)) => {
+            VideoSource::Url(url) => {
                 self.client
-                    .upload_reel_from_url(&token, &upload_url, url, None)
+                    .upload_reel_from_url(&token, &upload_url, &url, None)
                     .await
-            }
-            (None, None) => {
-                return Ok(CallToolResult::error(vec![ContentBlock::text(
-                    "Error: Must provide either `video_url` or `video_path`.",
-                )]));
             }
         };
 
@@ -627,45 +690,127 @@ impl MetaPageMcpServer {
             )]));
         }
 
-        let mut last_status = "processing".to_string();
-        let mut permalink_url: Option<String> = None;
-
-        for _ in 0..30 {
-            match self.client.get_video_status(&token, &video_id).await {
-                Ok(status_json) => {
-                    if let Some(link) = status_json.get("permalink_url").and_then(|v| v.as_str()) {
-                        permalink_url = Some(link.to_string());
-                    }
-                    if let Some(vs) = status_json
-                        .pointer("/status/video_status")
-                        .and_then(|v| v.as_str())
-                    {
-                        last_status = vs.to_string();
-                        match vs {
-                            "ready" => break,
-                            "error" | "upload_failed" | "expired" => {
-                                return Ok(CallToolResult::error(vec![ContentBlock::text(
-                                    format!(
-                                        "Facebook Reel processing failed (video_id={video_id}, status={vs}): {status_json}"
-                                    ),
-                                )]));
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                Err(err) => {
-                    return Ok(CallToolResult::error(vec![ContentBlock::text(
-                        err.to_string(),
-                    )]));
-                }
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        }
+        let (last_status, permalink_url) = match self.poll_video_until_ready(&token, &video_id).await
+        {
+            Ok(v) => v,
+            Err(err_res) => return Ok(err_res),
+        };
 
         let out = json!({
             "video_id": video_id,
             "state": state,
+            "permalink_url": permalink_url,
+            "video_status": last_status,
+        });
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            serde_json::to_string_pretty(&out).unwrap_or_else(|_| out.to_string()),
+        )]))
+    }
+
+    #[tool(description = "Publish a regular video post (not a Reel) to a Facebook Page feed from a public URL or a local path.")]
+    async fn publish_page_video(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<PublishPageVideoArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (page_id, token) = match self.resolve_page_auth(&ctx, args.page_id) {
+            Ok(v) => v,
+            Err(err_res) => return Ok(err_res),
+        };
+
+        let description = args.description.trim();
+        if description.is_empty() {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                "Error: `description` cannot be empty.",
+            )]));
+        }
+
+        let source = match Self::resolve_video_source(
+            args.video_url.as_deref(),
+            args.video_path.as_deref(),
+        )
+        .await
+        {
+            Ok(s) => s,
+            Err(err_res) => return Ok(err_res),
+        };
+
+        let title = args
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let effective_published = if args.scheduled_publish_time.is_some() {
+            Some(false)
+        } else {
+            args.published
+        };
+
+        let res = match source {
+            VideoSource::Url(url) => {
+                self.client
+                    .publish_video_from_url(
+                        &token,
+                        &page_id,
+                        &url,
+                        description,
+                        title,
+                        effective_published,
+                        args.scheduled_publish_time,
+                    )
+                    .await
+            }
+            VideoSource::Local { filename, bytes } => {
+                self.client
+                    .publish_video_bytes(
+                        &token,
+                        &page_id,
+                        &filename,
+                        bytes,
+                        description,
+                        title,
+                        effective_published,
+                        args.scheduled_publish_time,
+                    )
+                    .await
+            }
+        };
+
+        let val = match res {
+            Ok(v) => v,
+            Err(err) => {
+                return Ok(CallToolResult::error(vec![ContentBlock::text(
+                    err.to_string(),
+                )]));
+            }
+        };
+
+        let Some(video_id) = val.get("id").and_then(|v| v.as_str()).map(str::to_string) else {
+            return Self::to_tool_result(Ok(val));
+        };
+
+        if effective_published == Some(false) && args.scheduled_publish_time.is_none() {
+            let out = json!({
+                "video_id": video_id,
+                "published": false,
+                "video_status": "draft",
+            });
+            return Ok(CallToolResult::success(vec![ContentBlock::text(
+                serde_json::to_string_pretty(&out).unwrap_or_else(|_| out.to_string()),
+            )]));
+        }
+
+        let (last_status, permalink_url) = match self.poll_video_until_ready(&token, &video_id).await
+        {
+            Ok(v) => v,
+            Err(err_res) => return Ok(err_res),
+        };
+
+        let out = json!({
+            "video_id": video_id,
+            "published": effective_published.unwrap_or(true),
+            "scheduled_publish_time": args.scheduled_publish_time,
             "permalink_url": permalink_url,
             "video_status": last_status,
         });

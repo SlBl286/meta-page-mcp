@@ -1042,6 +1042,95 @@ impl MetaGraphClient {
 
         self.parse_response(resp).await
     }
+
+    // -------------------------------------------------------------------------
+    // Facebook Page Regular Video Publishing (POST /{page_id}/videos)
+    // -------------------------------------------------------------------------
+
+    /// Publish a regular Facebook Page video from a public HTTPS URL (`file_url`).
+    pub async fn publish_video_from_url(
+        &self,
+        token: &str,
+        page_id: &str,
+        file_url: &str,
+        description: &str,
+        title: Option<&str>,
+        published: Option<bool>,
+        scheduled_publish_time: Option<i64>,
+    ) -> Result<Value, MetaApiError> {
+        let url = self.endpoint(&format!("{page_id}/videos"));
+        let mut payload = serde_json::Map::new();
+        payload.insert("file_url".to_string(), json!(file_url));
+        payload.insert("description".to_string(), json!(description));
+        if let Some(t) = title {
+            payload.insert("title".to_string(), json!(t));
+        }
+        if let Some(pub_flag) = published {
+            payload.insert("published".to_string(), json!(pub_flag));
+        }
+        if let Some(ts) = scheduled_publish_time {
+            payload.insert("scheduled_publish_time".to_string(), json!(ts));
+        }
+
+        let resp = self
+            .http
+            .post(&url)
+            .timeout(Duration::from_secs(600))
+            .bearer_auth(token)
+            .json(&Value::Object(payload))
+            .send()
+            .await?;
+
+        self.parse_response(resp).await
+    }
+
+    /// Publish a regular Facebook Page video from raw bytes using multipart `source`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn publish_video_bytes(
+        &self,
+        token: &str,
+        page_id: &str,
+        filename: &str,
+        bytes: Vec<u8>,
+        description: &str,
+        title: Option<&str>,
+        published: Option<bool>,
+        scheduled_publish_time: Option<i64>,
+    ) -> Result<Value, MetaApiError> {
+        let url = self.endpoint(&format!("{page_id}/videos"));
+        let file_part = reqwest::multipart::Part::bytes(bytes)
+            .file_name(filename.to_string())
+            .mime_str("video/mp4")
+            .map_err(|e| MetaApiError::Unexpected {
+                status: 400,
+                body: format!("Invalid mime type for video upload: {e}"),
+            })?;
+
+        let mut form = reqwest::multipart::Form::new()
+            .part("source", file_part)
+            .text("description", description.to_string());
+
+        if let Some(t) = title {
+            form = form.text("title", t.to_string());
+        }
+        if let Some(pub_flag) = published {
+            form = form.text("published", pub_flag.to_string());
+        }
+        if let Some(ts) = scheduled_publish_time {
+            form = form.text("scheduled_publish_time", ts.to_string());
+        }
+
+        let resp = self
+            .http
+            .post(&url)
+            .timeout(Duration::from_secs(600))
+            .bearer_auth(token)
+            .multipart(form)
+            .send()
+            .await?;
+
+        self.parse_response(resp).await
+    }
 }
 
 /// Normalize the `upload_url` returned by Meta's `video_reels` start phase.

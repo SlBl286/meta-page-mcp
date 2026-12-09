@@ -57,6 +57,11 @@ pub struct OAuthCallbackQuery {
     pub error_message: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct OAuthLoginQuery {
+    pub rerequest: Option<String>,
+}
+
 pub fn web_router(state: WebState) -> Router {
     Router::new()
         .route("/", get(index_handler))
@@ -512,7 +517,11 @@ fn resolve_callback_uri(config: &AppConfig, headers: &HeaderMap, callback_path: 
     format!("{proto}://{host}{callback_path}")
 }
 
-async fn meta_oauth_login_handler(State(state): State<WebState>, headers: HeaderMap) -> Response {
+async fn meta_oauth_login_handler(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Query(query): Query<OAuthLoginQuery>,
+) -> Response {
     let user = match require_user(&state, &headers) {
         Ok(u) => u,
         Err(_) => return Redirect::to("/").into_response(),
@@ -529,7 +538,11 @@ async fn meta_oauth_login_handler(State(state): State<WebState>, headers: Header
 
     let redirect_uri = resolve_callback_uri(&state.config, &headers, "/auth/meta/callback");
     let scopes = "pages_show_list,pages_read_engagement,pages_read_user_content,pages_manage_posts,pages_manage_engagement,pages_manage_metadata,read_insights,instagram_basic,instagram_content_publish";
-    let auth_url = format!(
+    let is_rerequest = matches!(
+        query.rerequest.as_deref().map(str::trim),
+        Some("1") | Some("true") | Some("yes")
+    );
+    let mut auth_url = format!(
         "https://www.facebook.com/{}/dialog/oauth?client_id={}&redirect_uri={}&state={}&scope={}",
         state.config.graph_api_version,
         urlencoding::encode(app_id),
@@ -537,6 +550,9 @@ async fn meta_oauth_login_handler(State(state): State<WebState>, headers: Header
         urlencoding::encode(&oauth_state),
         urlencoding::encode(scopes),
     );
+    if is_rerequest {
+        auth_url.push_str("&auth_type=rerequest");
+    }
 
     Redirect::to(&auth_url).into_response()
 }
