@@ -70,6 +70,29 @@ struct AccountsResponse {
 #[derive(Debug, Deserialize)]
 struct OAuthTokenResponse {
     access_token: String,
+    #[serde(default)]
+    expires_in: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LinkedIgInfo {
+    pub id: String,
+    #[serde(default)]
+    pub username: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ThreadsTokenInfo {
+    pub access_token: String,
+    pub expires_in: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ThreadsProfile {
+    pub id: String,
+    pub username: String,
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 #[derive(Clone)]
@@ -474,5 +497,584 @@ impl MetaGraphClient {
             "photo_id": photo_id,
             "cover_update": cover_json,
         }))
+    }
+
+    // -------------------------------------------------------------------------
+    // Instagram Graph API (via Facebook Page Access Token)
+    // -------------------------------------------------------------------------
+
+    /// Discover the Instagram Business/Creator account linked to a Facebook Page, if any.
+    pub async fn get_linked_instagram_account(
+        &self,
+        page_access_token: &str,
+        page_id: &str,
+    ) -> Result<Option<LinkedIgInfo>, MetaApiError> {
+        let url = self.endpoint(page_id);
+        let resp = self
+            .http
+            .get(&url)
+            .bearer_auth(page_access_token)
+            .query(&[("fields", "instagram_business_account{id,username}")])
+            .send()
+            .await?;
+
+        let val = self.parse_response(resp).await?;
+        let Some(ig_val) = val.get("instagram_business_account") else {
+            return Ok(None);
+        };
+        if ig_val.is_null() {
+            return Ok(None);
+        }
+        let info: LinkedIgInfo =
+            serde_json::from_value(ig_val.clone()).map_err(|_| MetaApiError::Unexpected {
+                status: 200,
+                body: format!("Unexpected instagram_business_account payload: {val}"),
+            })?;
+        Ok(Some(info))
+    }
+
+    /// Fetch profile details for a linked Instagram Business/Creator account.
+    pub async fn get_instagram_profile(
+        &self,
+        access_token: &str,
+        ig_user_id: &str,
+    ) -> Result<Value, MetaApiError> {
+        let url = self.endpoint(ig_user_id);
+        let resp = self
+            .http
+            .get(&url)
+            .bearer_auth(access_token)
+            .query(&[(
+                "fields",
+                "id,username,name,biography,followers_count,follows_count,media_count,profile_picture_url",
+            )])
+            .send()
+            .await?;
+
+        self.parse_response(resp).await
+    }
+
+    /// List recent media posts on an Instagram Business/Creator account.
+    pub async fn list_instagram_media(
+        &self,
+        access_token: &str,
+        ig_user_id: &str,
+        limit: u32,
+    ) -> Result<Value, MetaApiError> {
+        let url = self.endpoint(&format!("{ig_user_id}/media"));
+        let limit_str = limit.clamp(1, 100).to_string();
+        let resp = self
+            .http
+            .get(&url)
+            .bearer_auth(access_token)
+            .query(&[
+                (
+                    "fields",
+                    "id,caption,media_type,media_url,permalink,timestamp,like_count,comments_count",
+                ),
+                ("limit", limit_str.as_str()),
+            ])
+            .send()
+            .await?;
+
+        self.parse_response(resp).await
+    }
+
+    /// Publish an image or video/reel post to Instagram in two steps:
+    /// 1) POST /{ig_user_id}/media (create container)
+    /// 2) POST /{ig_user_id}/media_publish (publish container)
+    pub async fn create_instagram_post(
+        &self,
+        access_token: &str,
+        ig_user_id: &str,
+        image_url: Option<&str>,
+        video_url: Option<&str>,
+        caption: Option<&str>,
+    ) -> Result<Value, MetaApiError> {
+        let mut params: Vec<(&str, &str)> = Vec::new();
+        let is_video = video_url.is_some();
+        if let Some(v) = video_url {
+            params.push(("media_type", "REELS"));
+            params.push(("video_url", v));
+        } else if let Some(img) = image_url {
+            params.push(("image_url", img));
+        } else {
+            return Err(MetaApiError::Unexpected {
+                status: 400,
+                body: "Instagram requires either image_url or video_url (text-only posts are not supported by Instagram API).".to_string(),
+            });
+        }
+        if let Some(c) = caption {
+            params.push(("caption", c));
+        }
+
+        let create_url = self.endpoint(&format!("{ig_user_id}/media"));
+        let create_resp = self
+            .http
+            .post(&create_url)
+            .bearer_auth(access_token)
+            .form(&params)
+            .send()
+            .await?;
+
+        let create_json = self.parse_response(create_resp).await?;
+        let creation_id = create_json
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| MetaApiError::Unexpected {
+                status: 200,
+                body: format!("Missing container id in Instagram /media response: {create_json}"),
+            })?
+            .to_string();
+
+        // Videos/Reels are processed asynchronously by Meta; poll container status before publishing.
+        let max_polls = if is_video { 15 } else { 3 };
+        let status_url = self.endpoint(&creation_id);
+        for _ in 0..max_polls {
+            let status_resp = self
+                .http
+                .get(&status_url)
+                .bearer_auth(access_token)
+                .query(&[("fields", "status_code,status")])
+                .send()
+                .await?;
+            if let Ok(status_json) = self.parse_response(status_resp).await {
+                match status_json.get("status_code").and_then(|v| v.as_str()) {
+                    Some("FINISHED") | Some("PUBLISHED") | None => break,
+                    Some("ERROR") | Some("EXPIRED") => {
+                        return Err(MetaApiError::Unexpected {
+                            status: 400,
+                            body: format!("Instagram media container failed: {status_json}"),
+                        });
+                    }
+                    Some(_) => {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+
+        let publish_url = self.endpoint(&format!("{ig_user_id}/media_publish"));
+        let publish_resp = self
+            .http
+            .post(&publish_url)
+            .bearer_auth(access_token)
+            .form(&[("creation_id", creation_id.as_str())])
+            .send()
+            .await?;
+
+        let publish_json = self.parse_response(publish_resp).await?;
+        Ok(json!({
+            "id": publish_json.get("id").cloned().unwrap_or(Value::Null),
+            "creation_id": creation_id,
+            "publish": publish_json,
+        }))
+    }
+
+    // -------------------------------------------------------------------------
+    // Threads API (https://graph.threads.net)
+    // -------------------------------------------------------------------------
+
+    fn threads_endpoint(&self, path: &str) -> String {
+        let clean = path.trim_start_matches('/');
+        format!("https://graph.threads.net/v1.0/{clean}")
+    }
+
+    /// Exchange a Threads OAuth authorization code for a long-lived Threads User Access Token (~60 days).
+    pub async fn exchange_threads_oauth_code(
+        &self,
+        app_id: &str,
+        app_secret: &str,
+        redirect_uri: &str,
+        code: &str,
+    ) -> Result<ThreadsTokenInfo, MetaApiError> {
+        let resp = self
+            .http
+            .post("https://graph.threads.net/oauth/access_token")
+            .form(&[
+                ("client_id", app_id),
+                ("client_secret", app_secret),
+                ("grant_type", "authorization_code"),
+                ("redirect_uri", redirect_uri),
+                ("code", code),
+            ])
+            .send()
+            .await?;
+
+        let short_val = self.parse_response(resp).await?;
+        let short_token: OAuthTokenResponse =
+            serde_json::from_value(short_val.clone()).map_err(|_| MetaApiError::Unexpected {
+                status: 200,
+                body: format!("Missing access_token in Threads OAuth response: {short_val}"),
+            })?;
+
+        let long_resp = self
+            .http
+            .get("https://graph.threads.net/access_token")
+            .query(&[
+                ("grant_type", "th_exchange_token"),
+                ("client_secret", app_secret),
+                ("access_token", short_token.access_token.as_str()),
+            ])
+            .send()
+            .await?;
+
+        if let Ok(long_val) = self.parse_response(long_resp).await {
+            if let Ok(long_token) = serde_json::from_value::<OAuthTokenResponse>(long_val) {
+                return Ok(ThreadsTokenInfo {
+                    access_token: long_token.access_token,
+                    expires_in: long_token.expires_in,
+                });
+            }
+        }
+
+        Ok(ThreadsTokenInfo {
+            access_token: short_token.access_token,
+            expires_in: short_token.expires_in,
+        })
+    }
+
+    /// Fetch the authenticated Threads user's basic profile (/me).
+    pub async fn get_threads_me(&self, access_token: &str) -> Result<ThreadsProfile, MetaApiError> {
+        let url = self.threads_endpoint("me");
+        let resp = self
+            .http
+            .get(&url)
+            .bearer_auth(access_token)
+            .query(&[("fields", "id,username,name")])
+            .send()
+            .await?;
+
+        let val = self.parse_response(resp).await?;
+        serde_json::from_value(val.clone()).map_err(|_| MetaApiError::Unexpected {
+            status: 200,
+            body: format!("Unexpected Threads /me payload: {val}"),
+        })
+    }
+
+    /// Fetch profile details for a Threads account.
+    pub async fn get_threads_profile(
+        &self,
+        access_token: &str,
+        threads_user_id: &str,
+    ) -> Result<Value, MetaApiError> {
+        let url = self.threads_endpoint(threads_user_id);
+        let resp = self
+            .http
+            .get(&url)
+            .bearer_auth(access_token)
+            .query(&[(
+                "fields",
+                "id,username,name,threads_profile_picture_url,threads_biography",
+            )])
+            .send()
+            .await?;
+
+        self.parse_response(resp).await
+    }
+
+    /// List recent Threads posts for a Threads user.
+    pub async fn list_threads_posts(
+        &self,
+        access_token: &str,
+        threads_user_id: &str,
+        limit: u32,
+    ) -> Result<Value, MetaApiError> {
+        let url = self.threads_endpoint(&format!("{threads_user_id}/threads"));
+        let limit_str = limit.clamp(1, 100).to_string();
+        let resp = self
+            .http
+            .get(&url)
+            .bearer_auth(access_token)
+            .query(&[
+                (
+                    "fields",
+                    "id,media_product_type,media_type,media_url,permalink,username,text,timestamp,shortcode,is_quote_post",
+                ),
+                ("limit", limit_str.as_str()),
+            ])
+            .send()
+            .await?;
+
+        self.parse_response(resp).await
+    }
+
+    /// Publish a post to Threads in two steps:
+    /// 1) POST /{threads_user_id}/threads (create container)
+    /// 2) POST /{threads_user_id}/threads_publish (publish container)
+    pub async fn create_threads_post(
+        &self,
+        access_token: &str,
+        threads_user_id: &str,
+        text: Option<&str>,
+        image_url: Option<&str>,
+        video_url: Option<&str>,
+        reply_to_id: Option<&str>,
+    ) -> Result<Value, MetaApiError> {
+        let media_type = if video_url.is_some() {
+            "VIDEO"
+        } else if image_url.is_some() {
+            "IMAGE"
+        } else {
+            "TEXT"
+        };
+
+        let mut params: Vec<(&str, &str)> = vec![("media_type", media_type)];
+        if let Some(t) = text {
+            params.push(("text", t));
+        }
+        if let Some(img) = image_url {
+            params.push(("image_url", img));
+        }
+        if let Some(vid) = video_url {
+            params.push(("video_url", vid));
+        }
+        if let Some(reply_id) = reply_to_id {
+            params.push(("reply_to_id", reply_id));
+        }
+
+        let create_url = self.threads_endpoint(&format!("{threads_user_id}/threads"));
+        let create_resp = self
+            .http
+            .post(&create_url)
+            .bearer_auth(access_token)
+            .form(&params)
+            .send()
+            .await?;
+
+        let create_json = self.parse_response(create_resp).await?;
+        let creation_id = create_json
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| MetaApiError::Unexpected {
+                status: 200,
+                body: format!("Missing container id in Threads create response: {create_json}"),
+            })?
+            .to_string();
+
+        if media_type != "TEXT" {
+            let status_url = self.threads_endpoint(&creation_id);
+            for _ in 0..15 {
+                let status_resp = self
+                    .http
+                    .get(&status_url)
+                    .bearer_auth(access_token)
+                    .query(&[("fields", "status,error_message")])
+                    .send()
+                    .await?;
+                if let Ok(status_json) = self.parse_response(status_resp).await {
+                    match status_json.get("status").and_then(|v| v.as_str()) {
+                        Some("FINISHED") | Some("PUBLISHED") | None => break,
+                        Some("ERROR") | Some("EXPIRED") => {
+                            return Err(MetaApiError::Unexpected {
+                                status: 400,
+                                body: format!("Threads media container failed: {status_json}"),
+                            });
+                        }
+                        Some(_) => {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                        }
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+
+        let publish_url = self.threads_endpoint(&format!("{threads_user_id}/threads_publish"));
+        let publish_resp = self
+            .http
+            .post(&publish_url)
+            .bearer_auth(access_token)
+            .form(&[("creation_id", creation_id.as_str())])
+            .send()
+            .await?;
+
+        let publish_json = self.parse_response(publish_resp).await?;
+        Ok(json!({
+            "id": publish_json.get("id").cloned().unwrap_or(Value::Null),
+            "creation_id": creation_id,
+            "publish": publish_json,
+        }))
+    }
+
+    // -------------------------------------------------------------------------
+    // Facebook Page Reels Publishing (4-step upload flow)
+    // -------------------------------------------------------------------------
+
+    /// Step 1: start a Facebook Page Reel upload session. Returns `(video_id, upload_url)`.
+    pub async fn start_reel_upload(
+        &self,
+        token: &str,
+        page_id: &str,
+    ) -> Result<(String, String), MetaApiError> {
+        let url = self.endpoint(&format!("{page_id}/video_reels"));
+        let resp = self
+            .http
+            .post(&url)
+            .bearer_auth(token)
+            .json(&json!({ "upload_phase": "start" }))
+            .send()
+            .await?;
+
+        let val = self.parse_response(resp).await?;
+        let video_id = val
+            .get("video_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| MetaApiError::Unexpected {
+                status: 200,
+                body: format!("Missing video_id in start_reel_upload response: {val}"),
+            })?
+            .to_string();
+        let upload_url = val
+            .get("upload_url")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| MetaApiError::Unexpected {
+                status: 200,
+                body: format!("Missing upload_url in start_reel_upload response: {val}"),
+            })?
+            .to_string();
+
+        Ok((video_id, upload_url))
+    }
+
+    /// Step 2 (binary): upload raw video bytes directly to `upload_url` with `Authorization: OAuth`.
+    pub async fn upload_reel_bytes(
+        &self,
+        token: &str,
+        upload_url: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Value, MetaApiError> {
+        let target_url = normalize_upload_url(upload_url);
+        let file_size = bytes.len().to_string();
+        let resp = self
+            .http
+            .post(&target_url)
+            .timeout(Duration::from_secs(600))
+            .header(reqwest::header::AUTHORIZATION, format!("OAuth {token}"))
+            .header("offset", "0")
+            .header("file_size", file_size)
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(bytes)
+            .send()
+            .await?;
+
+        self.parse_response(resp).await
+    }
+
+    /// Step 2 (URL): instruct Meta's rupload endpoint to fetch the video from a public HTTPS URL.
+    pub async fn upload_reel_from_url(
+        &self,
+        token: &str,
+        upload_url: &str,
+        file_url: &str,
+        file_size: Option<u64>,
+    ) -> Result<Value, MetaApiError> {
+        let target_url = normalize_upload_url(upload_url);
+        let mut req = self
+            .http
+            .post(&target_url)
+            .timeout(Duration::from_secs(600))
+            .header(reqwest::header::AUTHORIZATION, format!("OAuth {token}"))
+            .header("file_url", file_url);
+
+        if let Some(size) = file_size {
+            req = req
+                .header("offset", "0")
+                .header("file_size", size.to_string());
+        }
+
+        let resp = req.send().await?;
+        self.parse_response(resp).await
+    }
+
+    /// Step 3: finish and publish/draft/schedule the uploaded Reel.
+    pub async fn finish_reel(
+        &self,
+        token: &str,
+        page_id: &str,
+        video_id: &str,
+        description: &str,
+        title: Option<&str>,
+        video_state: &str,
+        scheduled_publish_time: Option<i64>,
+    ) -> Result<Value, MetaApiError> {
+        let url = self.endpoint(&format!("{page_id}/video_reels"));
+        let mut payload = serde_json::Map::new();
+        payload.insert("video_id".to_string(), json!(video_id));
+        payload.insert("upload_phase".to_string(), json!("finish"));
+        payload.insert("video_state".to_string(), json!(video_state));
+        payload.insert("description".to_string(), json!(description));
+        if let Some(t) = title {
+            payload.insert("title".to_string(), json!(t));
+        }
+        if let Some(ts) = scheduled_publish_time {
+            payload.insert("scheduled_publish_time".to_string(), json!(ts));
+        }
+
+        let resp = self
+            .http
+            .post(&url)
+            .bearer_auth(token)
+            .json(&Value::Object(payload))
+            .send()
+            .await?;
+
+        self.parse_response(resp).await
+    }
+
+    /// Step 4: check video processing status and permalink_url.
+    pub async fn get_video_status(
+        &self,
+        token: &str,
+        video_id: &str,
+    ) -> Result<Value, MetaApiError> {
+        let url = self.endpoint(video_id);
+        let resp = self
+            .http
+            .get(&url)
+            .bearer_auth(token)
+            .query(&[("fields", "status,permalink_url")])
+            .send()
+            .await?;
+
+        self.parse_response(resp).await
+    }
+}
+
+/// Normalize the `upload_url` returned by Meta's `video_reels` start phase.
+pub fn normalize_upload_url(upload_url: &str) -> String {
+    let trimmed = upload_url.trim();
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{}", trimmed.trim_start_matches('/'))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_upload_url;
+
+    #[test]
+    fn test_normalize_upload_url() {
+        assert_eq!(
+            normalize_upload_url("https://rupload.facebook.com/video-upload/v21.0/123"),
+            "https://rupload.facebook.com/video-upload/v21.0/123"
+        );
+        assert_eq!(
+            normalize_upload_url("rupload.facebook.com/video-upload/123"),
+            "https://rupload.facebook.com/video-upload/123"
+        );
+        assert_eq!(
+            normalize_upload_url("rupload.facebook.com/video-upload/v27.0/987654321"),
+            "https://rupload.facebook.com/video-upload/v27.0/987654321"
+        );
+        assert_eq!(
+            normalize_upload_url("  /rupload.facebook.com/video-upload/123  "),
+            "https://rupload.facebook.com/video-upload/123"
+        );
     }
 }

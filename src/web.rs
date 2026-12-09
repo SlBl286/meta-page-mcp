@@ -46,6 +46,11 @@ pub struct ManualPagePayload {
 }
 
 #[derive(Deserialize)]
+pub struct ImportThreadsTokenPayload {
+    pub access_token: String,
+}
+
+#[derive(Deserialize)]
 pub struct OAuthCallbackQuery {
     pub code: Option<String>,
     pub state: Option<String>,
@@ -64,8 +69,15 @@ pub fn web_router(state: WebState) -> Router {
         .route("/api/pages/manual", post(manual_page_handler))
         .route("/api/pages/{page_id}/default", post(set_default_page_handler))
         .route("/api/pages/{page_id}", delete(delete_page_handler))
+        .route("/api/instagram/{ig_user_id}/default", post(set_default_instagram_handler))
+        .route("/api/instagram/{ig_user_id}", delete(delete_instagram_handler))
+        .route("/api/threads/import-token", post(import_threads_token_handler))
+        .route("/api/threads/{threads_user_id}/default", post(set_default_threads_handler))
+        .route("/api/threads/{threads_user_id}", delete(delete_threads_handler))
         .route("/auth/meta/login", get(meta_oauth_login_handler))
         .route("/auth/meta/callback", get(meta_oauth_callback_handler))
+        .route("/auth/threads/login", get(threads_oauth_login_handler))
+        .route("/auth/threads/callback", get(threads_oauth_callback_handler))
         .with_state(state)
 }
 
@@ -181,12 +193,23 @@ async fn me_handler(State(state): State<WebState>, headers: HeaderMap) -> Respon
         Ok(p) => p,
         Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
+    let instagram_accounts = match state.db.list_instagram_accounts_for_user(user.id) {
+        Ok(ig) => ig,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let threads_accounts = match state.db.list_threads_accounts_for_user(user.id) {
+        Ok(th) => th,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
 
     Json(json!({
         "username": user.username,
         "mcp_token": user.mcp_token,
         "oauth_enabled": state.config.oauth_enabled(),
+        "threads_oauth_enabled": state.config.threads_oauth_enabled(),
         "pages": pages,
+        "instagram_accounts": instagram_accounts,
+        "threads_accounts": threads_accounts,
     }))
     .into_response()
 }
@@ -224,6 +247,7 @@ async fn import_user_token_handler(
     };
 
     let mut imported_count = 0usize;
+    let mut ig_count = 0usize;
     for page in pages {
         if let Some(page_token) = page.access_token {
             if let Err(e) = state
@@ -231,6 +255,9 @@ async fn import_user_token_handler(
                 .upsert_page(user.id, &page.id, &page.name, &page_token, false)
             {
                 return err_response(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            if discover_and_upsert_instagram(&state, user.id, &page.id, &page_token).await {
+                ig_count += 1;
             }
             imported_count += 1;
         }
@@ -243,7 +270,7 @@ async fn import_user_token_handler(
         );
     }
 
-    Json(json!({ "imported_count": imported_count })).into_response()
+    Json(json!({ "imported_count": imported_count, "instagram_count": ig_count })).into_response()
 }
 
 async fn manual_page_handler(
@@ -293,7 +320,15 @@ async fn manual_page_handler(
         return err_response(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
 
-    Json(json!({ "ok": true, "page_id": page_id, "page_name": resolved_name })).into_response()
+    let ig_linked = discover_and_upsert_instagram(&state, user.id, page_id, page_token).await;
+
+    Json(json!({
+        "ok": true,
+        "page_id": page_id,
+        "page_name": resolved_name,
+        "instagram_linked": ig_linked,
+    }))
+    .into_response()
 }
 
 async fn set_default_page_handler(
@@ -330,9 +365,140 @@ async fn delete_page_handler(
     }
 }
 
-fn resolve_oauth_redirect_uri(config: &AppConfig, headers: &HeaderMap) -> String {
+async fn discover_and_upsert_instagram(
+    state: &WebState,
+    user_id: i64,
+    page_id: &str,
+    page_token: &str,
+) -> bool {
+    match state
+        .meta_client
+        .get_linked_instagram_account(page_token, page_id)
+        .await
+    {
+        Ok(Some(ig)) => {
+            let uname = ig.username.as_deref().unwrap_or(&ig.id);
+            state
+                .db
+                .upsert_instagram_account(user_id, &ig.id, uname, page_id, page_token, false)
+                .is_ok()
+        }
+        _ => false,
+    }
+}
+
+async fn set_default_instagram_handler(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Path(ig_user_id): Path<String>,
+) -> Response {
+    let user = match require_user(&state, &headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+
+    match state.db.set_default_instagram_account(user.id, &ig_user_id) {
+        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(false) => err_response(StatusCode::NOT_FOUND, "Instagram account not found"),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn delete_instagram_handler(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Path(ig_user_id): Path<String>,
+) -> Response {
+    let user = match require_user(&state, &headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+
+    match state.db.delete_instagram_account(user.id, &ig_user_id) {
+        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(false) => err_response(StatusCode::NOT_FOUND, "Instagram account not found"),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn import_threads_token_handler(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Json(payload): Json<ImportThreadsTokenPayload>,
+) -> Response {
+    let user = match require_user(&state, &headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+
+    let token = payload.access_token.trim();
+    if token.is_empty() {
+        return err_response(StatusCode::BAD_REQUEST, "access_token cannot be empty");
+    }
+
+    let profile = match state.meta_client.get_threads_me(token).await {
+        Ok(p) => p,
+        Err(e) => return err_response(StatusCode::BAD_GATEWAY, e.to_string()),
+    };
+
+    let display_name = profile.name.as_deref().unwrap_or(&profile.username);
+    if let Err(e) = state.db.upsert_threads_account(
+        user.id,
+        &profile.id,
+        &profile.username,
+        display_name,
+        token,
+        None,
+        false,
+    ) {
+        return err_response(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+
+    Json(json!({
+        "ok": true,
+        "threads_user_id": profile.id,
+        "username": profile.username,
+    }))
+    .into_response()
+}
+
+async fn set_default_threads_handler(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Path(threads_user_id): Path<String>,
+) -> Response {
+    let user = match require_user(&state, &headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+
+    match state.db.set_default_threads_account(user.id, &threads_user_id) {
+        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(false) => err_response(StatusCode::NOT_FOUND, "Threads account not found"),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn delete_threads_handler(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Path(threads_user_id): Path<String>,
+) -> Response {
+    let user = match require_user(&state, &headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+
+    match state.db.delete_threads_account(user.id, &threads_user_id) {
+        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(false) => err_response(StatusCode::NOT_FOUND, "Threads account not found"),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+fn resolve_callback_uri(config: &AppConfig, headers: &HeaderMap, callback_path: &str) -> String {
     if let Some(base) = &config.public_base_url {
-        return format!("{}/auth/meta/callback", base.trim_end_matches('/'));
+        return format!("{}{}", base.trim_end_matches('/'), callback_path);
     }
     let proto = headers
         .get("x-forwarded-proto")
@@ -343,7 +509,7 @@ fn resolve_oauth_redirect_uri(config: &AppConfig, headers: &HeaderMap) -> String
         .or_else(|| headers.get(HOST))
         .and_then(|v| v.to_str().ok())
         .unwrap_or("localhost:8080");
-    format!("{proto}://{host}/auth/meta/callback")
+    format!("{proto}://{host}{callback_path}")
 }
 
 async fn meta_oauth_login_handler(State(state): State<WebState>, headers: HeaderMap) -> Response {
@@ -361,8 +527,8 @@ async fn meta_oauth_login_handler(State(state): State<WebState>, headers: Header
         Err(e) => return Redirect::to(&format!("/?oauth_error={}", urlencoding::encode(&e))).into_response(),
     };
 
-    let redirect_uri = resolve_oauth_redirect_uri(&state.config, &headers);
-    let scopes = "pages_show_list,pages_read_engagement,pages_read_user_content,pages_manage_posts,pages_manage_engagement,pages_manage_metadata,read_insights";
+    let redirect_uri = resolve_callback_uri(&state.config, &headers, "/auth/meta/callback");
+    let scopes = "pages_show_list,pages_read_engagement,pages_read_user_content,pages_manage_posts,pages_manage_engagement,pages_manage_metadata,read_insights,instagram_basic,instagram_content_publish";
     let auth_url = format!(
         "https://www.facebook.com/{}/dialog/oauth?client_id={}&redirect_uri={}&state={}&scope={}",
         state.config.graph_api_version,
@@ -397,7 +563,7 @@ async fn meta_oauth_callback_handler(
         return Redirect::to("/?oauth_error=OAuth+not+configured").into_response();
     };
 
-    let redirect_uri = resolve_oauth_redirect_uri(&state.config, &headers);
+    let redirect_uri = resolve_callback_uri(&state.config, &headers, "/auth/meta/callback");
     let user_token = match state
         .meta_client
         .exchange_oauth_code(app_id, app_secret, &redirect_uri, &code)
@@ -429,8 +595,122 @@ async fn meta_oauth_callback_handler(
             let _ = state
                 .db
                 .upsert_page(user_id, &page.id, &page.name, &page_token, false);
+            let _ = discover_and_upsert_instagram(&state, user_id, &page.id, &page_token).await;
         }
     }
 
     Redirect::to("/?oauth=ok").into_response()
+}
+
+async fn threads_oauth_login_handler(State(state): State<WebState>, headers: HeaderMap) -> Response {
+    let user = match require_user(&state, &headers) {
+        Ok(u) => u,
+        Err(_) => return Redirect::to("/").into_response(),
+    };
+
+    let Some(app_id) = &state.config.threads_app_id else {
+        return Redirect::to("/?oauth_error=Threads+OAuth+is+not+configured+on+this+server")
+            .into_response();
+    };
+
+    let oauth_state = match state.db.create_oauth_state(user.id) {
+        Ok(s) => s,
+        Err(e) => {
+            return Redirect::to(&format!("/?oauth_error={}", urlencoding::encode(&e)))
+                .into_response()
+        }
+    };
+
+    let redirect_uri = resolve_callback_uri(&state.config, &headers, "/auth/threads/callback");
+    let scopes = "threads_basic,threads_content_publish,threads_read_replies,threads_manage_replies";
+    let auth_url = format!(
+        "https://threads.net/oauth/authorize?client_id={}&redirect_uri={}&scope={}&response_type=code&state={}",
+        urlencoding::encode(app_id),
+        urlencoding::encode(&redirect_uri),
+        urlencoding::encode(scopes),
+        urlencoding::encode(&oauth_state),
+    );
+
+    Redirect::to(&auth_url).into_response()
+}
+
+async fn threads_oauth_callback_handler(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Query(query): Query<OAuthCallbackQuery>,
+) -> Response {
+    if let Some(err) = query.error_message {
+        return Redirect::to(&format!("/?oauth_error={}", urlencoding::encode(&err)))
+            .into_response();
+    }
+
+    let (Some(raw_code), Some(oauth_state)) = (query.code, query.state) else {
+        return Redirect::to("/?oauth_error=Missing+Threads+code+or+state").into_response();
+    };
+
+    let user_id = match state.db.consume_oauth_state(&oauth_state) {
+        Ok(Some(uid)) => uid,
+        _ => return Redirect::to("/?oauth_error=Invalid+Threads+OAuth+state").into_response(),
+    };
+
+    let (Some(app_id), Some(app_secret)) = (
+        &state.config.threads_app_id,
+        &state.config.threads_app_secret,
+    ) else {
+        return Redirect::to("/?oauth_error=Threads+OAuth+not+configured").into_response();
+    };
+
+    let code = raw_code.trim_end_matches("#_");
+    let redirect_uri = resolve_callback_uri(&state.config, &headers, "/auth/threads/callback");
+    let token_info = match state
+        .meta_client
+        .exchange_threads_oauth_code(app_id, app_secret, &redirect_uri, code)
+        .await
+    {
+        Ok(t) => t,
+        Err(e) => {
+            return Redirect::to(&format!(
+                "/?oauth_error={}",
+                urlencoding::encode(&e.to_string())
+            ))
+            .into_response()
+        }
+    };
+
+    let profile = match state.meta_client.get_threads_me(&token_info.access_token).await {
+        Ok(p) => p,
+        Err(e) => {
+            return Redirect::to(&format!(
+                "/?oauth_error={}",
+                urlencoding::encode(&e.to_string())
+            ))
+            .into_response()
+        }
+    };
+
+    let expires_at = token_info.expires_in.and_then(|secs| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_secs() as i64 + secs)
+    });
+    let display_name = profile.name.as_deref().unwrap_or(&profile.username);
+
+    if let Err(e) = state.db.upsert_threads_account(
+        user_id,
+        &profile.id,
+        &profile.username,
+        display_name,
+        &token_info.access_token,
+        expires_at,
+        false,
+    ) {
+        return Redirect::to(&format!(
+            "/?oauth_error={}",
+            urlencoding::encode(&e)
+        ))
+        .into_response();
+    }
+
+    Redirect::to("/?oauth=threads_ok").into_response()
 }

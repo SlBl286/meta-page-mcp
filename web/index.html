@@ -106,6 +106,7 @@
     .btn-primary { background: var(--primary); color: #fff; }
     .btn-primary:hover { background: var(--primary-hover); }
     .btn-fb { background: var(--fb); color: #fff; }
+    .btn-threads { background: #111827; color: #fff; border: 1px solid #475569; }
     .btn-secondary { background: #334155; color: var(--text); }
     .btn-danger { background: rgba(239, 68, 68, 0.15); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.35); }
     .btn-sm { padding: 5px 10px; font-size: 0.8rem; }
@@ -159,7 +160,7 @@
     <header>
       <div>
         <h1>Meta Page MCP Portal</h1>
-        <p class="subtitle">Liên kết Facebook Page của riêng bạn để dùng với Hermes Agent</p>
+        <p class="subtitle">Liên kết Facebook Page, Instagram &amp; Threads của riêng bạn để dùng với Hermes Agent</p>
       </div>
       <div id="user-bar" class="row hidden">
         <span class="muted">Xin chào, <strong id="header-username" style="color:var(--text)"></strong></span>
@@ -211,6 +212,35 @@
         <h2>2. Facebook Pages đã liên kết</h2>
         <div id="pages-list">
           <p class="muted">Đang tải...</p>
+        </div>
+      </div>
+
+      <!-- 2b. Linked Instagram Accounts -->
+      <div class="card">
+        <h2>2b. Instagram Business / Creator đã liên kết</h2>
+        <p class="muted">Tự động phát hiện từ Facebook Page đã liên kết (cần tài khoản IG Professional gắn với Page).</p>
+        <div id="instagram-list" class="mt-12">
+          <p class="muted">Đang tải...</p>
+        </div>
+      </div>
+
+      <!-- 2c. Linked Threads Accounts & Connect -->
+      <div class="card">
+        <h2>2c. Tài khoản Threads đã liên kết</h2>
+        <div id="threads-list">
+          <p class="muted">Đang tải...</p>
+        </div>
+        <div style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border);">
+          <div id="threads-oauth-section" class="hidden" style="margin-bottom: 12px;">
+            <a href="/auth/threads/login" class="btn btn-threads">Kết nối Threads (OAuth)</a>
+          </div>
+          <form id="form-threads-token" onsubmit="importThreadsToken(event)">
+            <label for="threads-access-token">Hoặc nhập Threads User Access Token thủ công</label>
+            <textarea id="threads-access-token" rows="2" required placeholder="THAA..."></textarea>
+            <div class="mt-12">
+              <button type="submit" class="btn btn-primary btn-sm">Liên kết Threads</button>
+            </div>
+          </form>
         </div>
       </div>
 
@@ -290,7 +320,10 @@
     async function loadMe() {
       const params = new URLSearchParams(window.location.search);
       if (params.get('oauth') === 'ok') {
-        showAlert('Đã liên kết Facebook Page qua OAuth thành công!', 'success');
+        showAlert('Đã liên kết Facebook Page (và Instagram nếu có) qua OAuth thành công!', 'success');
+        history.replaceState({}, '', '/');
+      } else if (params.get('oauth') === 'threads_ok') {
+        showAlert('Đã liên kết tài khoản Threads qua OAuth thành công!', 'success');
         history.replaceState({}, '', '/');
       } else if (params.get('oauth_error')) {
         showAlert('Lỗi OAuth: ' + params.get('oauth_error'), 'error');
@@ -305,8 +338,11 @@
         document.getElementById('user-bar').classList.remove('hidden');
         document.getElementById('header-username').textContent = data.username;
         document.getElementById('oauth-section').classList.toggle('hidden', !data.oauth_enabled);
+        document.getElementById('threads-oauth-section').classList.toggle('hidden', !data.threads_oauth_enabled);
         renderToken(data.mcp_token);
         renderPages(data.pages || []);
+        renderInstagramAccounts(data.instagram_accounts || []);
+        renderThreadsAccounts(data.threads_accounts || []);
       } catch {
         document.getElementById('auth-view').classList.remove('hidden');
         document.getElementById('dashboard-view').classList.add('hidden');
@@ -337,6 +373,48 @@
           <div class="row">
             ${p.is_default ? '' : `<button class="btn btn-secondary btn-sm" onclick="setDefaultPage('${escapeHtml(p.page_id)}')">Đặt mặc định</button>`}
             <button class="btn btn-danger btn-sm" onclick="deletePage('${escapeHtml(p.page_id)}')">Hủy liên kết</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function renderInstagramAccounts(accounts) {
+      const el = document.getElementById('instagram-list');
+      if (!accounts.length) {
+        el.innerHTML = '<p class="muted">Chưa phát hiện tài khoản Instagram Business/Creator nào gắn với Page của bạn.</p>';
+        return;
+      }
+      el.innerHTML = accounts.map(a => `
+        <div class="page-item">
+          <div>
+            <strong>@${escapeHtml(a.username)}</strong>
+            ${a.is_default ? '<span class="badge">Mặc định</span>' : ''}
+            <div class="muted">IG User ID: <code>${escapeHtml(a.ig_user_id)}</code> · Page ID: <code>${escapeHtml(a.page_id)}</code></div>
+          </div>
+          <div class="row">
+            ${a.is_default ? '' : `<button class="btn btn-secondary btn-sm" onclick="setDefaultIg('${escapeHtml(a.ig_user_id)}')">Đặt mặc định</button>`}
+            <button class="btn btn-danger btn-sm" onclick="deleteIg('${escapeHtml(a.ig_user_id)}')">Hủy liên kết</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function renderThreadsAccounts(accounts) {
+      const el = document.getElementById('threads-list');
+      if (!accounts.length) {
+        el.innerHTML = '<p class="muted">Chưa có tài khoản Threads nào được liên kết.</p>';
+        return;
+      }
+      el.innerHTML = accounts.map(a => `
+        <div class="page-item">
+          <div>
+            <strong>@${escapeHtml(a.username)}</strong> ${a.name ? `<span class="muted">(${escapeHtml(a.name)})</span>` : ''}
+            ${a.is_default ? '<span class="badge">Mặc định</span>' : ''}
+            <div class="muted">Threads User ID: <code>${escapeHtml(a.threads_user_id)}</code></div>
+          </div>
+          <div class="row">
+            ${a.is_default ? '' : `<button class="btn btn-secondary btn-sm" onclick="setDefaultThreads('${escapeHtml(a.threads_user_id)}')">Đặt mặc định</button>`}
+            <button class="btn btn-danger btn-sm" onclick="deleteThreads('${escapeHtml(a.threads_user_id)}')">Hủy liên kết</button>
           </div>
         </div>
       `).join('');
@@ -434,6 +512,62 @@
       try {
         await api(`/api/pages/${encodeURIComponent(pageId)}`, { method: 'DELETE' });
         showAlert('Đã hủy liên kết Page.', 'success');
+        await loadMe();
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    }
+
+    async function setDefaultIg(igUserId) {
+      try {
+        await api(`/api/instagram/${encodeURIComponent(igUserId)}/default`, { method: 'POST' });
+        await loadMe();
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    }
+
+    async function deleteIg(igUserId) {
+      if (!confirm('Hủy liên kết tài khoản Instagram này?')) return;
+      try {
+        await api(`/api/instagram/${encodeURIComponent(igUserId)}`, { method: 'DELETE' });
+        showAlert('Đã hủy liên kết Instagram.', 'success');
+        await loadMe();
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    }
+
+    async function importThreadsToken(e) {
+      e.preventDefault();
+      const access_token = document.getElementById('threads-access-token').value.trim();
+      try {
+        const res = await api('/api/threads/import-token', {
+          method: 'POST',
+          body: JSON.stringify({ access_token }),
+        });
+        document.getElementById('threads-access-token').value = '';
+        showAlert(`Đã liên kết Threads @${res.username} thành công!`, 'success');
+        await loadMe();
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    }
+
+    async function setDefaultThreads(threadsUserId) {
+      try {
+        await api(`/api/threads/${encodeURIComponent(threadsUserId)}/default`, { method: 'POST' });
+        await loadMe();
+      } catch (err) {
+        showAlert(err.message, 'error');
+      }
+    }
+
+    async function deleteThreads(threadsUserId) {
+      if (!confirm('Hủy liên kết tài khoản Threads này?')) return;
+      try {
+        await api(`/api/threads/${encodeURIComponent(threadsUserId)}`, { method: 'DELETE' });
+        showAlert('Đã hủy liên kết Threads.', 'success');
         await loadMe();
       } catch (err) {
         showAlert(err.message, 'error');

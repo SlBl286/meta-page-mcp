@@ -58,6 +58,24 @@ pub struct CreatePostArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct PublishVideoArgs {
+    #[schemars(description = "Facebook Page ID. Optional if you have a default Page linked.")]
+    pub page_id: Option<String>,
+    #[schemars(description = "Public HTTPS URL of the video. Use this when the file is hosted (preferred).")]
+    pub video_url: Option<String>,
+    #[schemars(description = "Absolute path to the video on the server host. Use only if the file is local to the server.")]
+    pub video_path: Option<String>,
+    #[schemars(description = "Caption / description, supports emoji and hashtags.")]
+    pub description: String,
+    #[schemars(description = "Optional title shown above the Reel.")]
+    pub title: Option<String>,
+    #[schemars(description = "PUBLISHED (default), DRAFT (test, not visible) or SCHEDULED.")]
+    pub video_state: Option<String>,
+    #[schemars(description = "Unix timestamp (seconds), required when video_state=SCHEDULED.")]
+    pub scheduled_publish_time: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ListCommentsArgs {
     #[schemars(description = "Facebook Page ID owning the post (optional; uses your default Page if omitted).")]
     pub page_id: Option<String>,
@@ -115,6 +133,60 @@ pub struct UpdatePagePictureArgs {
     pub page_id: Option<String>,
     #[schemars(description = "Publicly accessible HTTP/HTTPS URL of the new profile picture.")]
     pub picture_url: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct IgAccountIdArgs {
+    #[schemars(description = "Instagram Business/Creator User ID. Optional if you have a default Instagram account linked.")]
+    pub ig_user_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ListIgMediaArgs {
+    #[schemars(description = "Instagram Business/Creator User ID. Optional if you have a default Instagram account linked.")]
+    pub ig_user_id: Option<String>,
+    #[schemars(description = "Maximum number of media items to return (1-100, default 10).")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct CreateIgPostArgs {
+    #[schemars(description = "Instagram Business/Creator User ID. Optional if you have a default Instagram account linked.")]
+    pub ig_user_id: Option<String>,
+    #[schemars(description = "Publicly accessible HTTPS URL of the image to publish (use either image_url or video_url).")]
+    pub image_url: Option<String>,
+    #[schemars(description = "Publicly accessible HTTPS URL of the video/Reel to publish (use either image_url or video_url).")]
+    pub video_url: Option<String>,
+    #[schemars(description = "Optional caption for the Instagram post.")]
+    pub caption: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ThreadsAccountIdArgs {
+    #[schemars(description = "Threads User ID. Optional if you have a default Threads account linked.")]
+    pub threads_user_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ListThreadsPostsArgs {
+    #[schemars(description = "Threads User ID. Optional if you have a default Threads account linked.")]
+    pub threads_user_id: Option<String>,
+    #[schemars(description = "Maximum number of Threads posts to return (1-100, default 10).")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct CreateThreadsPostArgs {
+    #[schemars(description = "Threads User ID. Optional if you have a default Threads account linked.")]
+    pub threads_user_id: Option<String>,
+    #[schemars(description = "Text content of the Threads post (max 500 characters). Required for text-only posts; optional caption for image/video posts.")]
+    pub text: Option<String>,
+    #[schemars(description = "Optional publicly accessible HTTPS URL of an image to attach.")]
+    pub image_url: Option<String>,
+    #[schemars(description = "Optional publicly accessible HTTPS URL of a video to attach.")]
+    pub video_url: Option<String>,
+    #[schemars(description = "Optional Threads post ID to reply to.")]
+    pub reply_to_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -225,6 +297,88 @@ impl MetaPageMcpServer {
             Err(err) => Ok(CallToolResult::error(vec![ContentBlock::text(err.to_string())])),
         }
     }
+
+    /// Resolve (ig_user_id, access_token) for the current authenticated user.
+    fn resolve_instagram_auth(
+        &self,
+        ctx: &RequestContext<RoleServer>,
+        requested_ig_user_id: Option<String>,
+    ) -> Result<(String, String), CallToolResult> {
+        let identity = Self::extract_identity(ctx)?;
+        let clean_requested = requested_ig_user_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        match identity {
+            AuthenticatedIdentity::User { user_id, username } => {
+                match self
+                    .db
+                    .resolve_instagram_credentials(user_id, clean_requested.as_deref())
+                {
+                    Ok(Some(creds)) => Ok((creds.ig_user_id, creds.access_token)),
+                    Ok(None) => {
+                        let msg = if let Some(ig_id) = clean_requested {
+                            format!(
+                                "Instagram account `{ig_id}` is not linked to user `{username}`. Link the parent Facebook Page in the Web UI first."
+                            )
+                        } else {
+                            format!(
+                                "No Instagram Business/Creator account is linked to user `{username}` yet. Ensure your Instagram account is a Professional account linked to your Facebook Page, then re-link the Page in the Web UI."
+                            )
+                        };
+                        Err(CallToolResult::error(vec![ContentBlock::text(msg)]))
+                    }
+                    Err(e) => Err(CallToolResult::error(vec![ContentBlock::text(format!(
+                        "Database error resolving Instagram credentials: {e}"
+                    ))])),
+                }
+            }
+            AuthenticatedIdentity::FallbackEnv => Err(CallToolResult::error(vec![ContentBlock::text(
+                "Instagram tools require a per-user Web UI account (not supported with legacy single-tenant fallback).",
+            )])),
+        }
+    }
+
+    /// Resolve (threads_user_id, access_token) for the current authenticated user.
+    fn resolve_threads_auth(
+        &self,
+        ctx: &RequestContext<RoleServer>,
+        requested_threads_user_id: Option<String>,
+    ) -> Result<(String, String), CallToolResult> {
+        let identity = Self::extract_identity(ctx)?;
+        let clean_requested = requested_threads_user_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        match identity {
+            AuthenticatedIdentity::User { user_id, username } => {
+                match self
+                    .db
+                    .resolve_threads_credentials(user_id, clean_requested.as_deref())
+                {
+                    Ok(Some(creds)) => Ok((creds.threads_user_id, creds.access_token)),
+                    Ok(None) => {
+                        let msg = if let Some(tid) = clean_requested {
+                            format!(
+                                "Threads account `{tid}` is not linked to user `{username}`. Link it in the Web UI first."
+                            )
+                        } else {
+                            format!(
+                                "No Threads account is linked to user `{username}` yet. Open the Web UI to connect your Threads account."
+                            )
+                        };
+                        Err(CallToolResult::error(vec![ContentBlock::text(msg)]))
+                    }
+                    Err(e) => Err(CallToolResult::error(vec![ContentBlock::text(format!(
+                        "Database error resolving Threads credentials: {e}"
+                    ))])),
+                }
+            }
+            AuthenticatedIdentity::FallbackEnv => Err(CallToolResult::error(vec![ContentBlock::text(
+                "Threads tools require a per-user Web UI account (not supported with legacy single-tenant fallback).",
+            )])),
+        }
+    }
 }
 
 #[tool_router]
@@ -322,6 +476,202 @@ impl MetaPageMcpServer {
                 )
                 .await,
         )
+    }
+
+    #[tool(description = "Publish a video / Reel (9:16) to a Facebook Page from a public URL or a local path.")]
+    async fn publish_page_reel(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<PublishVideoArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (page_id, token) = match self.resolve_page_auth(&ctx, args.page_id) {
+            Ok(v) => v,
+            Err(err_res) => return Ok(err_res),
+        };
+
+        let video_url = args
+            .video_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let video_path = args
+            .video_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        match (video_url, video_path) {
+            (Some(_), Some(_)) => {
+                return Ok(CallToolResult::error(vec![ContentBlock::text(
+                    "Error: Provide either `video_url` or `video_path`, not both.",
+                )]));
+            }
+            (None, None) => {
+                return Ok(CallToolResult::error(vec![ContentBlock::text(
+                    "Error: Must provide either `video_url` or `video_path`.",
+                )]));
+            }
+            _ => {}
+        }
+
+        let description = args.description.trim();
+        if description.is_empty() {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                "Error: `description` cannot be empty.",
+            )]));
+        }
+
+        let state = args
+            .video_state
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("PUBLISHED")
+            .to_uppercase();
+
+        if !matches!(state.as_str(), "PUBLISHED" | "DRAFT" | "SCHEDULED") {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                "Error: `video_state` must be one of PUBLISHED, DRAFT, or SCHEDULED.",
+            )]));
+        }
+
+        if state == "SCHEDULED" && args.scheduled_publish_time.is_none() {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                "Error: `scheduled_publish_time` (Unix seconds) is required when `video_state` is SCHEDULED.",
+            )]));
+        }
+
+        let local_bytes = if let Some(path) = video_path {
+            match tokio::fs::read(path).await {
+                Ok(bytes) if bytes.is_empty() => {
+                    return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
+                        "Error: Video file at `{path}` is empty."
+                    ))]));
+                }
+                Ok(bytes) => Some(bytes),
+                Err(e) => {
+                    return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
+                        "Error reading local video file `{path}`: {e}"
+                    ))]));
+                }
+            }
+        } else {
+            None
+        };
+
+        let (video_id, upload_url) = match self.client.start_reel_upload(&token, &page_id).await {
+            Ok(v) => v,
+            Err(err) => {
+                return Ok(CallToolResult::error(vec![ContentBlock::text(
+                    err.to_string(),
+                )]));
+            }
+        };
+
+        let upload_res = match (local_bytes, video_url) {
+            (Some(bytes), _) => {
+                self.client
+                    .upload_reel_bytes(&token, &upload_url, bytes)
+                    .await
+            }
+            (None, Some(url)) => {
+                self.client
+                    .upload_reel_from_url(&token, &upload_url, url, None)
+                    .await
+            }
+            (None, None) => {
+                return Ok(CallToolResult::error(vec![ContentBlock::text(
+                    "Error: Must provide either `video_url` or `video_path`.",
+                )]));
+            }
+        };
+
+        if let Err(err) = upload_res {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                err.to_string(),
+            )]));
+        }
+
+        let title = args
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if let Err(err) = self
+            .client
+            .finish_reel(
+                &token,
+                &page_id,
+                &video_id,
+                description,
+                title,
+                &state,
+                args.scheduled_publish_time,
+            )
+            .await
+        {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                err.to_string(),
+            )]));
+        }
+
+        if state == "DRAFT" {
+            let out = json!({
+                "video_id": video_id,
+                "state": state,
+                "video_status": "draft",
+            });
+            return Ok(CallToolResult::success(vec![ContentBlock::text(
+                serde_json::to_string_pretty(&out).unwrap_or_else(|_| out.to_string()),
+            )]));
+        }
+
+        let mut last_status = "processing".to_string();
+        let mut permalink_url: Option<String> = None;
+
+        for _ in 0..30 {
+            match self.client.get_video_status(&token, &video_id).await {
+                Ok(status_json) => {
+                    if let Some(link) = status_json.get("permalink_url").and_then(|v| v.as_str()) {
+                        permalink_url = Some(link.to_string());
+                    }
+                    if let Some(vs) = status_json
+                        .pointer("/status/video_status")
+                        .and_then(|v| v.as_str())
+                    {
+                        last_status = vs.to_string();
+                        match vs {
+                            "ready" => break,
+                            "error" | "upload_failed" | "expired" => {
+                                return Ok(CallToolResult::error(vec![ContentBlock::text(
+                                    format!(
+                                        "Facebook Reel processing failed (video_id={video_id}, status={vs}): {status_json}"
+                                    ),
+                                )]));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Err(err) => {
+                    return Ok(CallToolResult::error(vec![ContentBlock::text(
+                        err.to_string(),
+                    )]));
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+
+        let out = json!({
+            "video_id": video_id,
+            "state": state,
+            "permalink_url": permalink_url,
+            "video_status": last_status,
+        });
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            serde_json::to_string_pretty(&out).unwrap_or_else(|_| out.to_string()),
+        )]))
     }
 
     #[tool(description = "List comments on a Facebook Page post or parent comment.")]
@@ -473,6 +823,243 @@ impl MetaPageMcpServer {
                 .await,
         )
     }
+
+    // -------------------------------------------------------------------------
+    // Instagram Tools
+    // -------------------------------------------------------------------------
+
+    #[tool(description = "List all Instagram Business/Creator accounts linked to your account in the Web UI.")]
+    async fn list_my_instagram_accounts(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        let identity = match Self::extract_identity(&ctx) {
+            Ok(id) => id,
+            Err(err_res) => return Ok(err_res),
+        };
+
+        let val = match identity {
+            AuthenticatedIdentity::User { user_id, .. } => {
+                match self.db.list_instagram_accounts_for_user(user_id) {
+                    Ok(accounts) => json!({ "instagram_accounts": accounts }),
+                    Err(e) => {
+                        return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
+                            "Database error: {e}"
+                        ))]))
+                    }
+                }
+            }
+            AuthenticatedIdentity::FallbackEnv => json!({
+                "instagram_accounts": [],
+                "note": "Instagram accounts are only available with Web UI user accounts."
+            }),
+        };
+
+        let pretty = serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
+        Ok(CallToolResult::success(vec![ContentBlock::text(pretty)]))
+    }
+
+    #[tool(description = "Get profile details (username, bio, follower/media counts) for a linked Instagram Business/Creator account.")]
+    async fn get_instagram_profile(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<IgAccountIdArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (ig_user_id, token) = match self.resolve_instagram_auth(&ctx, args.ig_user_id) {
+            Ok(v) => v,
+            Err(err_res) => return Ok(err_res),
+        };
+        Self::to_tool_result(self.client.get_instagram_profile(&token, &ig_user_id).await)
+    }
+
+    #[tool(description = "List recent media posts on a linked Instagram Business/Creator account.")]
+    async fn list_instagram_media(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<ListIgMediaArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (ig_user_id, token) = match self.resolve_instagram_auth(&ctx, args.ig_user_id) {
+            Ok(v) => v,
+            Err(err_res) => return Ok(err_res),
+        };
+        let limit = args.limit.unwrap_or(10);
+        Self::to_tool_result(
+            self.client
+                .list_instagram_media(&token, &ig_user_id, limit)
+                .await,
+        )
+    }
+
+    #[tool(description = "Publish an image or video/Reel post to Instagram (requires a publicly accessible HTTPS image_url or video_url).")]
+    async fn create_instagram_post(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<CreateIgPostArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (ig_user_id, token) = match self.resolve_instagram_auth(&ctx, args.ig_user_id) {
+            Ok(v) => v,
+            Err(err_res) => return Ok(err_res),
+        };
+        let image_url = args
+            .image_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let video_url = args
+            .video_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if image_url.is_none() && video_url.is_none() {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                "Error: Instagram requires either `image_url` or `video_url` (text-only posts are not supported).",
+            )]));
+        }
+        if image_url.is_some() && video_url.is_some() {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                "Error: Provide either `image_url` or `video_url`, not both.",
+            )]));
+        }
+
+        let caption = args
+            .caption
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        Self::to_tool_result(
+            self.client
+                .create_instagram_post(&token, &ig_user_id, image_url, video_url, caption)
+                .await,
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Threads Tools
+    // -------------------------------------------------------------------------
+
+    #[tool(description = "List all Threads accounts linked to your account in the Web UI.")]
+    async fn list_my_threads_accounts(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        let identity = match Self::extract_identity(&ctx) {
+            Ok(id) => id,
+            Err(err_res) => return Ok(err_res),
+        };
+
+        let val = match identity {
+            AuthenticatedIdentity::User { user_id, .. } => {
+                match self.db.list_threads_accounts_for_user(user_id) {
+                    Ok(accounts) => json!({ "threads_accounts": accounts }),
+                    Err(e) => {
+                        return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
+                            "Database error: {e}"
+                        ))]))
+                    }
+                }
+            }
+            AuthenticatedIdentity::FallbackEnv => json!({
+                "threads_accounts": [],
+                "note": "Threads accounts are only available with Web UI user accounts."
+            }),
+        };
+
+        let pretty = serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
+        Ok(CallToolResult::success(vec![ContentBlock::text(pretty)]))
+    }
+
+    #[tool(description = "Get profile details for a linked Threads account.")]
+    async fn get_threads_profile(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<ThreadsAccountIdArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (threads_user_id, token) = match self.resolve_threads_auth(&ctx, args.threads_user_id) {
+            Ok(v) => v,
+            Err(err_res) => return Ok(err_res),
+        };
+        Self::to_tool_result(
+            self.client
+                .get_threads_profile(&token, &threads_user_id)
+                .await,
+        )
+    }
+
+    #[tool(description = "List recent Threads posts for a linked Threads account.")]
+    async fn list_threads_posts(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<ListThreadsPostsArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (threads_user_id, token) = match self.resolve_threads_auth(&ctx, args.threads_user_id) {
+            Ok(v) => v,
+            Err(err_res) => return Ok(err_res),
+        };
+        let limit = args.limit.unwrap_or(10);
+        Self::to_tool_result(
+            self.client
+                .list_threads_posts(&token, &threads_user_id, limit)
+                .await,
+        )
+    }
+
+    #[tool(description = "Publish a text, image, or video post to Threads (and optionally reply to an existing Threads post).")]
+    async fn create_threads_post(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<CreateThreadsPostArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let (threads_user_id, token) = match self.resolve_threads_auth(&ctx, args.threads_user_id) {
+            Ok(v) => v,
+            Err(err_res) => return Ok(err_res),
+        };
+        let text = args
+            .text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let image_url = args
+            .image_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let video_url = args
+            .video_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let reply_to_id = args
+            .reply_to_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if text.is_none() && image_url.is_none() && video_url.is_none() {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                "Error: Provide at least `text`, `image_url`, or `video_url`.",
+            )]));
+        }
+        if image_url.is_some() && video_url.is_some() {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                "Error: Provide either `image_url` or `video_url`, not both.",
+            )]));
+        }
+
+        Self::to_tool_result(
+            self.client
+                .create_threads_post(
+                    &token,
+                    &threads_user_id,
+                    text,
+                    image_url,
+                    video_url,
+                    reply_to_id,
+                )
+                .await,
+        )
+    }
 }
 
 #[tool_handler]
@@ -484,7 +1071,7 @@ impl ServerHandler for MetaPageMcpServer {
                 env!("CARGO_PKG_VERSION"),
             ))
             .with_instructions(
-                "Multi-user MCP server for managing Facebook Pages via the Meta Graph API. Call `list_my_pages` to see the user's linked Pages.",
+                "Multi-user MCP server for managing Facebook Pages, Instagram Business/Creator accounts, and Threads accounts via Meta APIs. Call `list_my_pages`, `list_my_instagram_accounts`, or `list_my_threads_accounts` to see linked accounts.",
             )
     }
 }

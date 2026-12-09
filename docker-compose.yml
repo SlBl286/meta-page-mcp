@@ -23,6 +23,8 @@ services:
       - MCP_ALLOWED_HOSTS=${MCP_ALLOWED_HOSTS:-}
       - META_APP_ID=${META_APP_ID:-}
       - META_APP_SECRET=${META_APP_SECRET:-}
+      - THREADS_APP_ID=${THREADS_APP_ID:-}
+      - THREADS_APP_SECRET=${THREADS_APP_SECRET:-}
       # Tùy chọn: dùng cho chế độ single-user cũ nếu cần
       - META_ACCESS_TOKEN=${META_ACCESS_TOKEN:-}
       - META_PAGE_ID=${META_PAGE_ID:-}

@@ -10,6 +10,9 @@ pub struct AppConfig {
     // Optional Meta OAuth app credentials (for "Connect with Facebook" button)
     pub meta_app_id: Option<String>,
     pub meta_app_secret: Option<String>,
+    // Optional Threads OAuth app credentials (for "Connect with Threads" button)
+    pub threads_app_id: Option<String>,
+    pub threads_app_secret: Option<String>,
     // Optional legacy single-tenant fallback
     pub fallback_meta_access_token: Option<String>,
     pub fallback_page_id: Option<String>,
@@ -45,6 +48,8 @@ impl AppConfig {
             mcp_allowed_hosts: opt_env("MCP_ALLOWED_HOSTS"),
             meta_app_id: opt_env("META_APP_ID"),
             meta_app_secret: opt_env("META_APP_SECRET"),
+            threads_app_id: opt_env("THREADS_APP_ID"),
+            threads_app_secret: opt_env("THREADS_APP_SECRET"),
             fallback_meta_access_token: opt_env("META_ACCESS_TOKEN"),
             fallback_page_id: opt_env("META_PAGE_ID"),
             fallback_mcp_auth_token: opt_env("MCP_AUTH_TOKEN"),
@@ -53,5 +58,9 @@ impl AppConfig {
 
     pub fn oauth_enabled(&self) -> bool {
         self.meta_app_id.is_some() && self.meta_app_secret.is_some()
+    }
+
+    pub fn threads_oauth_enabled(&self) -> bool {
+        self.threads_app_id.is_some() && self.threads_app_secret.is_some()
     }
 }

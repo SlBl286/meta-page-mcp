@@ -35,6 +35,45 @@ pub struct LinkedPageCredentials {
     pub page_access_token: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct LinkedInstagramSummary {
+    pub id: i64,
+    pub ig_user_id: String,
+    pub username: String,
+    pub page_id: String,
+    pub is_default: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct LinkedInstagramCredentials {
+    pub ig_user_id: String,
+    #[allow(dead_code)]
+    pub username: String,
+    #[allow(dead_code)]
+    pub page_id: String,
+    pub access_token: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LinkedThreadsSummary {
+    pub id: i64,
+    pub threads_user_id: String,
+    pub username: String,
+    pub name: String,
+    pub expires_at: Option<i64>,
+    pub is_default: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct LinkedThreadsCredentials {
+    pub threads_user_id: String,
+    #[allow(dead_code)]
+    pub username: String,
+    pub access_token: String,
+}
+
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
@@ -86,6 +125,31 @@ impl Database {
                 is_default INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(user_id, page_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS instagram_accounts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                ig_user_id TEXT NOT NULL,
+                username TEXT NOT NULL,
+                page_id TEXT NOT NULL,
+                access_token TEXT NOT NULL,
+                is_default INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(user_id, ig_user_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS threads_accounts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                threads_user_id TEXT NOT NULL,
+                username TEXT NOT NULL,
+                name TEXT NOT NULL DEFAULT '',
+                access_token TEXT NOT NULL,
+                expires_at INTEGER,
+                is_default INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(user_id, threads_user_id)
             );
             ",
         )
@@ -430,6 +494,391 @@ impl Database {
                         page_id: row.get(0)?,
                         page_name: row.get(1)?,
                         page_access_token: row.get(2)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+        }
+    }
+
+    pub fn upsert_instagram_account(
+        &self,
+        user_id: i64,
+        ig_user_id: &str,
+        username: &str,
+        page_id: &str,
+        access_token: &str,
+        make_default: bool,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "Database lock poisoned".to_string())?;
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM instagram_accounts WHERE user_id = ?1",
+                params![user_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+
+        let should_default = make_default || count == 0;
+        if should_default {
+            conn.execute(
+                "UPDATE instagram_accounts SET is_default = 0 WHERE user_id = ?1",
+                params![user_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        let default_flag = if should_default { 1 } else { 0 };
+        conn.execute(
+            "INSERT INTO instagram_accounts (user_id, ig_user_id, username, page_id, access_token, is_default, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, CURRENT_TIMESTAMP)
+             ON CONFLICT(user_id, ig_user_id) DO UPDATE SET
+               username = excluded.username,
+               page_id = excluded.page_id,
+               access_token = excluded.access_token,
+               is_default = CASE WHEN excluded.is_default = 1 THEN 1 ELSE instagram_accounts.is_default END,
+               updated_at = CURRENT_TIMESTAMP",
+            params![user_id, ig_user_id, username, page_id, access_token, default_flag],
+        )
+        .map_err(|e| e.to_string())?;
+
+        Ok(())
+    }
+
+    pub fn list_instagram_accounts_for_user(
+        &self,
+        user_id: i64,
+    ) -> Result<Vec<LinkedInstagramSummary>, String> {
+        let conn = self.conn.lock().map_err(|_| "Database lock poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, ig_user_id, username, page_id, is_default, updated_at
+                 FROM instagram_accounts
+                 WHERE user_id = ?1
+                 ORDER BY is_default DESC, id ASC",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let rows = stmt
+            .query_map(params![user_id], |row| {
+                Ok(LinkedInstagramSummary {
+                    id: row.get(0)?,
+                    ig_user_id: row.get(1)?,
+                    username: row.get(2)?,
+                    page_id: row.get(3)?,
+                    is_default: row.get::<_, i64>(4)? == 1,
+                    updated_at: row.get(5)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(row.map_err(|e| e.to_string())?);
+        }
+        Ok(items)
+    }
+
+    pub fn set_default_instagram_account(
+        &self,
+        user_id: i64,
+        ig_user_id: &str,
+    ) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|_| "Database lock poisoned".to_string())?;
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM instagram_accounts WHERE user_id = ?1 AND ig_user_id = ?2",
+                params![user_id, ig_user_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        if exists.is_none() {
+            return Ok(false);
+        }
+
+        conn.execute(
+            "UPDATE instagram_accounts SET is_default = 0 WHERE user_id = ?1",
+            params![user_id],
+        )
+        .map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "UPDATE instagram_accounts SET is_default = 1 WHERE user_id = ?1 AND ig_user_id = ?2",
+            params![user_id, ig_user_id],
+        )
+        .map_err(|e| e.to_string())?;
+
+        Ok(true)
+    }
+
+    pub fn delete_instagram_account(
+        &self,
+        user_id: i64,
+        ig_user_id: &str,
+    ) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|_| "Database lock poisoned".to_string())?;
+        let affected = conn
+            .execute(
+                "DELETE FROM instagram_accounts WHERE user_id = ?1 AND ig_user_id = ?2",
+                params![user_id, ig_user_id],
+            )
+            .map_err(|e| e.to_string())?;
+
+        if affected > 0 {
+            let has_default: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM instagram_accounts WHERE user_id = ?1 AND is_default = 1",
+                    params![user_id],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+
+            if has_default == 0 {
+                conn.execute(
+                    "UPDATE instagram_accounts SET is_default = 1
+                     WHERE id = (SELECT id FROM instagram_accounts WHERE user_id = ?1 ORDER BY id ASC LIMIT 1)",
+                    params![user_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+
+        Ok(affected > 0)
+    }
+
+    pub fn resolve_instagram_credentials(
+        &self,
+        user_id: i64,
+        requested_ig_user_id: Option<&str>,
+    ) -> Result<Option<LinkedInstagramCredentials>, String> {
+        let conn = self.conn.lock().map_err(|_| "Database lock poisoned".to_string())?;
+        if let Some(ig_id) = requested_ig_user_id {
+            conn.query_row(
+                "SELECT ig_user_id, username, page_id, access_token
+                 FROM instagram_accounts
+                 WHERE user_id = ?1 AND ig_user_id = ?2",
+                params![user_id, ig_id],
+                |row| {
+                    Ok(LinkedInstagramCredentials {
+                        ig_user_id: row.get(0)?,
+                        username: row.get(1)?,
+                        page_id: row.get(2)?,
+                        access_token: row.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+        } else {
+            conn.query_row(
+                "SELECT ig_user_id, username, page_id, access_token
+                 FROM instagram_accounts
+                 WHERE user_id = ?1
+                 ORDER BY is_default DESC, id ASC
+                 LIMIT 1",
+                params![user_id],
+                |row| {
+                    Ok(LinkedInstagramCredentials {
+                        ig_user_id: row.get(0)?,
+                        username: row.get(1)?,
+                        page_id: row.get(2)?,
+                        access_token: row.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+        }
+    }
+
+    pub fn upsert_threads_account(
+        &self,
+        user_id: i64,
+        threads_user_id: &str,
+        username: &str,
+        name: &str,
+        access_token: &str,
+        expires_at: Option<i64>,
+        make_default: bool,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "Database lock poisoned".to_string())?;
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM threads_accounts WHERE user_id = ?1",
+                params![user_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+
+        let should_default = make_default || count == 0;
+        if should_default {
+            conn.execute(
+                "UPDATE threads_accounts SET is_default = 0 WHERE user_id = ?1",
+                params![user_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        let default_flag = if should_default { 1 } else { 0 };
+        conn.execute(
+            "INSERT INTO threads_accounts (user_id, threads_user_id, username, name, access_token, expires_at, is_default, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, CURRENT_TIMESTAMP)
+             ON CONFLICT(user_id, threads_user_id) DO UPDATE SET
+               username = excluded.username,
+               name = excluded.name,
+               access_token = excluded.access_token,
+               expires_at = excluded.expires_at,
+               is_default = CASE WHEN excluded.is_default = 1 THEN 1 ELSE threads_accounts.is_default END,
+               updated_at = CURRENT_TIMESTAMP",
+            params![user_id, threads_user_id, username, name, access_token, expires_at, default_flag],
+        )
+        .map_err(|e| e.to_string())?;
+
+        Ok(())
+    }
+
+    pub fn list_threads_accounts_for_user(
+        &self,
+        user_id: i64,
+    ) -> Result<Vec<LinkedThreadsSummary>, String> {
+        let conn = self.conn.lock().map_err(|_| "Database lock poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, threads_user_id, username, name, expires_at, is_default, updated_at
+                 FROM threads_accounts
+                 WHERE user_id = ?1
+                 ORDER BY is_default DESC, id ASC",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let rows = stmt
+            .query_map(params![user_id], |row| {
+                Ok(LinkedThreadsSummary {
+                    id: row.get(0)?,
+                    threads_user_id: row.get(1)?,
+                    username: row.get(2)?,
+                    name: row.get(3)?,
+                    expires_at: row.get(4)?,
+                    is_default: row.get::<_, i64>(5)? == 1,
+                    updated_at: row.get(6)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(row.map_err(|e| e.to_string())?);
+        }
+        Ok(items)
+    }
+
+    pub fn set_default_threads_account(
+        &self,
+        user_id: i64,
+        threads_user_id: &str,
+    ) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|_| "Database lock poisoned".to_string())?;
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM threads_accounts WHERE user_id = ?1 AND threads_user_id = ?2",
+                params![user_id, threads_user_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        if exists.is_none() {
+            return Ok(false);
+        }
+
+        conn.execute(
+            "UPDATE threads_accounts SET is_default = 0 WHERE user_id = ?1",
+            params![user_id],
+        )
+        .map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "UPDATE threads_accounts SET is_default = 1 WHERE user_id = ?1 AND threads_user_id = ?2",
+            params![user_id, threads_user_id],
+        )
+        .map_err(|e| e.to_string())?;
+
+        Ok(true)
+    }
+
+    pub fn delete_threads_account(
+        &self,
+        user_id: i64,
+        threads_user_id: &str,
+    ) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|_| "Database lock poisoned".to_string())?;
+        let affected = conn
+            .execute(
+                "DELETE FROM threads_accounts WHERE user_id = ?1 AND threads_user_id = ?2",
+                params![user_id, threads_user_id],
+            )
+            .map_err(|e| e.to_string())?;
+
+        if affected > 0 {
+            let has_default: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM threads_accounts WHERE user_id = ?1 AND is_default = 1",
+                    params![user_id],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+
+            if has_default == 0 {
+                conn.execute(
+                    "UPDATE threads_accounts SET is_default = 1
+                     WHERE id = (SELECT id FROM threads_accounts WHERE user_id = ?1 ORDER BY id ASC LIMIT 1)",
+                    params![user_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+
+        Ok(affected > 0)
+    }
+
+    pub fn resolve_threads_credentials(
+        &self,
+        user_id: i64,
+        requested_threads_user_id: Option<&str>,
+    ) -> Result<Option<LinkedThreadsCredentials>, String> {
+        let conn = self.conn.lock().map_err(|_| "Database lock poisoned".to_string())?;
+        if let Some(tid) = requested_threads_user_id {
+            conn.query_row(
+                "SELECT threads_user_id, username, access_token
+                 FROM threads_accounts
+                 WHERE user_id = ?1 AND threads_user_id = ?2",
+                params![user_id, tid],
+                |row| {
+                    Ok(LinkedThreadsCredentials {
+                        threads_user_id: row.get(0)?,
+                        username: row.get(1)?,
+                        access_token: row.get(2)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+        } else {
+            conn.query_row(
+                "SELECT threads_user_id, username, access_token
+                 FROM threads_accounts
+                 WHERE user_id = ?1
+                 ORDER BY is_default DESC, id ASC
+                 LIMIT 1",
+                params![user_id],
+                |row| {
+                    Ok(LinkedThreadsCredentials {
+                        threads_user_id: row.get(0)?,
+                        username: row.get(1)?,
+                        access_token: row.get(2)?,
                     })
                 },
             )
